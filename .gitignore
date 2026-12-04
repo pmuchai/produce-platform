@@ -34,3 +34,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Local service configuration ###
+/ops/windows/local/
+application-local.properties
+application-local-*.properties

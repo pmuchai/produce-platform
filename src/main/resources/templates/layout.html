@@ -10,6 +10,8 @@
   <link rel="icon" type="image/svg+xml" th:href="@{/assets/prime-root-mark.svg}">
   <link rel="stylesheet" th:href="@{/assets/app.css}">
   <script defer th:src="@{/assets/app.js}"></script>
+  <link th:if="${canAdminChat}" rel="stylesheet" th:href="@{/assets/admin-chat.css}">
+  <script th:if="${canAdminChat}" defer th:src="@{/assets/admin-chat.js}"></script>
 </head>
 <body>
 <svg th:fragment="icon(name)" class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
@@ -91,6 +93,7 @@
     <p th:text="${current.staff.allBranches ? 'Business-wide' : 'Assigned active branches'}"></p>
     <form th:action="@{/api/auth/logout}" method="post"><button class="signout" type="submit"><svg th:replace="~{layout :: icon('logout')}"></svg>Sign out</button></form>
   </div>
+  <div th:replace="~{admin-chat :: widget}"></div>
 </aside>
 <header th:fragment="header(title, subtitle)" class="page-header">
   <div><h1 th:text="${title}">Dashboard</h1></div>

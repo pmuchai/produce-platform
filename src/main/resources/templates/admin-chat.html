@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<body>
+<div th:fragment="widget" th:if="${canAdminChat}" class="admin-chat" id="admin-chat">
+  <button type="button" class="admin-chat-toggle" id="admin-chat-toggle" aria-expanded="false" aria-controls="admin-chat-panel">
+    <svg th:replace="~{layout :: icon('message')}"></svg>Ask Prime Root
+  </button>
+  <section id="admin-chat-panel" class="admin-chat-panel" aria-labelledby="admin-chat-title" hidden>
+    <header class="admin-chat-header">
+      <div><h2 id="admin-chat-title">Ask Prime Root</h2><small>Admin reports / read-only</small></div>
+      <button type="button" class="secondary" id="admin-chat-close" aria-label="Close chat">Close</button>
+    </header>
+    <p class="admin-chat-disclosure">Your questions and selected stock/profit results are sent to the configured Azure model. Verify answers against reports.</p>
+    <div class="admin-chat-messages" id="admin-chat-messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="Chat messages">
+      <p class="admin-chat-message assistant">Ask about current stock on hand or a profit summary. I cannot change business records.</p>
+    </div>
+    <div class="admin-chat-examples" aria-label="Example questions">
+      <button type="button" class="secondary" data-chat-question="Show current stock on hand.">Current stock</button>
+      <button type="button" class="secondary" data-chat-question="Show this month's profit summary through today.">Month-to-date profit</button>
+    </div>
+    <form id="admin-chat-form">
+      <label for="admin-chat-question">Your question</label>
+      <textarea id="admin-chat-question" name="message" rows="2" maxlength="1000" required placeholder="How much tomato stock do we have?"></textarea>
+      <p id="admin-chat-status" role="status"></p>
+      <div class="admin-chat-actions">
+        <button type="submit">Send</button>
+        <button type="button" class="secondary" id="admin-chat-clear">Clear chat</button>
+      </div>
+    </form>
+  </section>
+</div>
+</body>
+</html>
