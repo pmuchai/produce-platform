@@ -215,6 +215,8 @@ public class InventoryService {
 
 	private void validateSpoilageDate(LocalDate date, StockBatch batch) {
 		if (date.isBefore(LocalDate.of(1970, 1, 1)) || date.isBefore(batch.getReceivedDate())
+				|| (batch.getSourceBatch() != null
+					&& date.isBefore(batch.getOperation().getPostedAt().atOffset(ZoneOffset.UTC).toLocalDate()))
 				|| date.isAfter(LocalDate.now(ZoneOffset.UTC))) {
 			throw invalid("Spoilage date must be on or after batch receipt and between 1970-01-01 and today in UTC");
 		}

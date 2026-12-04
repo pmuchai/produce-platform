@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.Currency;
 
@@ -98,7 +99,7 @@ public class StockBatch {
 		gradeSnapshot = source.getGradeSnapshot();
 		baseUnitSnapshot = source.getBaseUnitSnapshot();
 		lotCode = source.lotCode;
-		receivedDate = source.receivedDate;
+		receivedDate = operation.getPostedAt().atOffset(ZoneOffset.UTC).toLocalDate();
 		expiryDate = source.expiryDate;
 		// Arrival is a new base-unit batch, not a new purchase or packaging conversion.
 		inputUnit = product.getBaseUnit();
