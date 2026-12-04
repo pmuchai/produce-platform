@@ -12,6 +12,149 @@ arrival with shortages/damage, carrying-cost traceability and transfer history.
 Phase 6 adds paid operating expenses, audited recording corrections and
 currency-separated net-profit reporting after expenses and stock losses.
 
+## Azure admin chat (opt-in V1)
+
+The **Ask Prime Root** widget uses Spring AI and an Azure OpenAI-compatible
+chat deployment with tool calling. Java executes exactly two read-only tools
+inside the existing authenticated application; Azure does not connect to your
+laptop, database or Keycloak. No local model, vector database, MCP server,
+public tunnel or new database migration is needed.
+
+| Tool | Authoritative source | Scope |
+| --- | --- | --- |
+| `getStockOnHand(productSearch, branchCode)` | Existing inventory snapshot | Current physical stock, optional product name/code and exact branch code/name; quantities stay separate by product/branch/base unit |
+| `getProfitSummary(startDate, endDate, branchCode)` | Existing net-profit report totals, not its paginated rows | Revenue, COGS, gross profit, expenses, stock losses and net profit, separated by currency |
+
+Profit dates are inclusive ISO dates in UTC, up to 366 days and never in the
+future. Omit both for month-to-date through today. Unknown costs leave profit
+unavailable, not zero; unsold purchases are not COGS or operating expenses.
+Unknown/ambiguous branches, invalid dates and stock queries exceeding 50 rows
+require clarification instead of silently removing filters.
+
+### Configure and enable
+
+Set these on the **application process**, using deployment secrets for the key:
+
+| Spring property | Environment variable | Value |
+| --- | --- | --- |
+| `platform.chat.enabled` | `PLATFORM_CHAT_ENABLED` | `true` (defaults to `false`) |
+| `spring.ai.openai.base-url` | `SPRING_AI_OPENAI_BASEURL` or `AZURE_OPENAI_BASE_URL` | Full v1 URL, e.g. `https://YOUR-RESOURCE.openai.azure.com/openai/v1/` |
+| `spring.ai.openai.api-key` | `SPRING_AI_OPENAI_APIKEY` or `AZURE_OPENAI_API_KEY` | Azure resource API key |
+| `spring.ai.openai.chat.model` | `SPRING_AI_OPENAI_CHAT_MODEL` or `AZURE_OPENAI_DEPLOYMENT` | Your Azure **deployment name**, not necessarily the model family |
+
+Use the Azure OpenAI **v1 chat completions** endpoint, not a Responses API,
+legacy `/openai/deployments/...` URL, project URL or a Foundry Agent endpoint.
+Choose a deployment supporting chat-completions tool calling. HTTPS is required;
+HTTP loopback is accepted only to support local mock-provider tests.
+When enabled, missing or invalid configuration fails startup. When disabled,
+no model client or credentials are required.
+
+Build and deploy the updated application, restart it with these settings, and
+sign in with business-wide scope plus `USER_MANAGE`, `STOCK_VIEW` and
+`PROFIT_VIEW`. The application uses permissions, not an `ADMIN` role name.
+The widget appears on workspace pages, including Sales. Try **Current stock**
+and **Month-to-date profit**, or ask "How much TOMATO stock is at MAIN?".
+Windows services do not inherit variables set in a different PowerShell window:
+configure their actual process environment or external Spring configuration.
+Keep credentials out of Git, browser assets, screenshots and logs.
+
+Questions, a short session conversation history, tool schemas and the selected
+report results are sent to the configured Azure endpoint. Stock results omit
+purchase costs, customer details and staff identities. Financial totals are
+admin-only. Verify generated answers against reports; this is not a
+customer-facing price, order-status or availability commitment.
+
+`POST /api/admin/chat` accepts `{"message":"..."}`; `DELETE /api/admin/chat`
+clears server-side conversation history. Both require the current OIDC session,
+admin permissions and the existing CSRF token. No arbitrary SQL, write tools or
+client-supplied conversation history is accepted. Limits include 1,000-character
+questions, 20 requests per session per 10 minutes, one in-flight request per
+session, two model conversations globally, three model rounds/tool executions,
+a 20-second timeout per model request, and bounded results/answers. History is
+limited to three exchanges/6,000 characters, excludes raw tool responses, and
+is discarded with the session; clearing it does not reset the rate limit.
+
+### Local verification
+
+`.\mvnw.cmd "-Dtest=AdminChatIntegrationTests,AccessIntegrationTests" test`
+exercises the real OpenAI-compatible HTTP/tool round trip with a loopback mock,
+synthetic H2 data, OIDC/CSRF checks, date validation, permissions, history,
+rate limits and safe provider/tool failures. It does not call Azure.
+The `CatalogueBrowserTests` case
+`adminChatWidgetCallsBothToolsRendersPlainTextAndHandlesErrorsOnMobile` additionally
+tests both tools, plain-text rendering, keyboard focus, mobile sizing, clearing,
+provider failures and non-admin visibility in real Chrome. Enable browser tests
+with `"-Dui.browser=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"`.
+
+### Existing Windows auto-start service
+
+The scripts under `ops\windows` update an existing WinSW installation; they
+do not install a new PostgreSQL, Keycloak or Windows service. Run them from
+PowerShell with the development instance stopped. Administrative elevation
+is requested through UAC. The updater verifies ownership of
+`PrimeRootApplication` before changing anything.
+
+First migrate the local configuration, **before committing**:
+
+```powershell
+.\ops\windows\Update-LocalService.ps1 `
+  -StartupRoot C:\src\primeroot\startup `
+  -ResultPath "$env:TEMP\primeroot-configure-result.json"
+```
+
+This imports the configured Azure API key without printing it, encrypts it with
+Windows machine-scope DPAPI in `private\azure-openai.bin`, and stores only
+`AdminChatEnabled`, `AzureOpenAiBaseUrl` and `AzureOpenAiDeployment` in the
+installation's local `settings.json`. Existing encrypted database and Keycloak
+credentials remain in `private\credentials.bin`, unchanged. The private
+directory permits only Administrators/SYSTEM and the LocalService account;
+DPAPI does not replace these filesystem protections.
+
+Tracked properties are replaced with environment placeholders, credential
+fallbacks are removed, chat defaults to off, and security debug logging is
+disabled. An encrypted recovery copy of the original configuration is retained
+in the protected private directory. No plaintext secret backup, credential
+command-line argument, or machine-wide environment change is used.
+The result JSON names any current credentials also found in Git history,
+without revealing their values. Such credentials still require rotation;
+sanitizing the next commit does not remove old history.
+
+If administrator approval must be deferred, first run
+`Prepare-LocalConfiguration.ps1 -HandoffPath C:\PRIVATE-LOCAL-DIRECTORY\configuration.bin`.
+Choose a **new dedicated directory outside the repository**. This creates a
+DPAPI-encrypted handoff readable only by the current user, Administrators and
+SYSTEM, verifies recovery, then sanitizes the source. Later, pass
+`-ProtectedConfigurationPath C:\PRIVATE-LOCAL-DIRECTORY\configuration.bin` to
+the configuration update command above, or supply it together with
+`-ApplicationJar` to configure and deploy in one elevated operation.
+Preparation alone does **not** update
+or start the Windows service; the administrator step is still required.
+
+Build and test the sanitized application, then deploy:
+
+```powershell
+.\mvnw.cmd verify
+.\ops\windows\Update-LocalService.ps1 `
+  -StartupRoot C:\src\primeroot\startup `
+  -ApplicationJar .\target\produce-platform-0.0.1-SNAPSHOT.jar `
+  -ResultPath "$env:TEMP\primeroot-deploy-result.json"
+```
+
+Deployment rejects JARs containing literal credential fallbacks, keeps the old
+JAR in the protected private directory, verifies the copied JAR's SHA-256,
+sets Automatic startup, starts the service and waits for health `UP`. If
+deployment fails it restores the previous JAR. The updated launcher explicitly
+sets the database, OIDC and chat environment for its Java child, overriding
+unrelated inherited project settings. API keys are never placed in WinSW XML
+or the committed JAR. Keep the installation's settings, private files and
+recovery backups outside Git; do not copy them into the repository.
+
+Run the isolated, synthetic-credential Windows tests with:
+
+```powershell
+Invoke-Pester .\ops\windows\ServiceConfiguration.Tests.ps1
+```
+
 ## WhatsApp sales reporting (opt-in V1)
 
 The optional WhatsApp Cloud API adapter supports verified staff linking and one
