@@ -270,7 +270,7 @@ public class SalesReportService {
 			query += """
 				 JOIN stock_movements m ON m.batch_id = b.id JOIN stock_operations o ON o.id = m.operation_id
 				 WHERE b.branch_id IN (:branches) AND m.kind = 'SPOILAGE'
-				 AND o.posted_at >= :from AND o.posted_at < :until
+				 AND COALESCE(o.effective_at, o.posted_at) >= :from AND COALESCE(o.effective_at, o.posted_at) < :until
 				""";
 		}
 		return query + " GROUP BY p.id, p.name, br.id, br.name, b.currency, u.code";

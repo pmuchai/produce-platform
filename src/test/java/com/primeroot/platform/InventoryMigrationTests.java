@@ -13,6 +13,39 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InventoryMigrationTests {
 	@Test
+	void spoilageDateUpgradePreservesOriginalPostingDatesAndInitializesCorrectionVersions() throws Exception {
+		try (var keeper = DriverManager.getConnection(
+				"jdbc:h2:mem:spoilage-date-upgrade-" + UUID.randomUUID() + ";MODE=PostgreSQL", "sa", "")) {
+			var source = new SingleConnectionDataSource(keeper, true);
+			Flyway.configure().dataSource(source).target("17").load().migrate();
+			var jdbc = new JdbcTemplate(source);
+			var branch = UUID.randomUUID();
+			var actor = UUID.randomUUID();
+			var operation = UUID.randomUUID();
+			jdbc.update("INSERT INTO branches(id, code, name, active, created_at) VALUES (?, 'MAIN', 'Main', TRUE, CURRENT_TIMESTAMP)", branch);
+			jdbc.update("""
+				INSERT INTO staff_users(id, username, full_name, issuer, subject, active, all_branches, created_at)
+				VALUES (?, 'admin', 'Admin', 'https://identity.example.test', 'existing-subject', TRUE, TRUE, CURRENT_TIMESTAMP)
+				""", actor);
+			jdbc.update("""
+				INSERT INTO stock_operations(id, branch_id, actor_id, kind, request_hash, notes, posted_at)
+				VALUES (?, ?, ?, 'SPOILAGE', 'original-hash', 'Historical loss', TIMESTAMP WITH TIME ZONE '2024-01-31 23:59:59+00:00')
+				""", operation, branch, actor);
+			var before = jdbc.queryForMap("SELECT posted_at, actor_id, request_hash, notes FROM stock_operations WHERE id = ?", operation);
+			Flyway.configure().dataSource(source).load().migrate();
+			assertThat(jdbc.queryForMap("SELECT posted_at, actor_id, request_hash, notes FROM stock_operations WHERE id = ?", operation)).isEqualTo(before);
+			assertThat(jdbc.queryForObject("SELECT effective_at FROM stock_operations WHERE id = ?", Object.class, operation)).isNull();
+			assertThat(jdbc.queryForObject("SELECT version FROM stock_operations WHERE id = ?", Long.class, operation)).isZero();
+			assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM spoilage_date_corrections", Integer.class)).isZero();
+			assertThat(jdbc.queryForObject("""
+				SELECT COUNT(*) FROM stock_operations
+				WHERE COALESCE(effective_at, posted_at) >= TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00+00:00'
+				  AND COALESCE(effective_at, posted_at) < TIMESTAMP WITH TIME ZONE '2024-02-01 00:00:00+00:00'
+				""", Integer.class)).isEqualTo(1);
+		}
+	}
+
+	@Test
 	void receiptGradeUpgradePreservesHistoricSnapshotsWithoutInventingGradeIdentityOrChangingBalances() throws Exception {
 		try (var keeper = DriverManager.getConnection(
 				"jdbc:h2:mem:receipt-grades-upgrade-" + UUID.randomUUID() + ";MODE=PostgreSQL", "sa", "")) {

@@ -74,7 +74,7 @@ public class NetProfitService {
 			JOIN stock_operations o ON o.id = m.operation_id
 			WHERE b.branch_id IN (:branches) AND (b.currency = :currency OR b.currency IS NULL)
 			AND m.kind = 'SPOILAGE' AND m.reversal_of IS NULL
-			AND o.posted_at >= :from AND o.posted_at < :until
+			AND COALESCE(o.effective_at, o.posted_at) >= :from AND COALESCE(o.effective_at, o.posted_at) < :until
 			""", params, Long.class);
 	}
 
@@ -92,12 +92,14 @@ public class NetProfitService {
 			    SELECT 1 FROM stock_movements original
 			    JOIN stock_operations original_operation ON original_operation.id = original.operation_id
 			    WHERE original.id = m.reversal_of AND original.batch_id = m.batch_id AND original.kind = 'SPOILAGE'
-			        AND original_operation.posted_at >= :from AND original_operation.posted_at < :until
+			        AND COALESCE(original_operation.effective_at, original_operation.posted_at) >= :from
+			        AND COALESCE(original_operation.effective_at, original_operation.posted_at) < :until
 			)) OR EXISTS (
 			    SELECT 1 FROM stock_movements reversal
 			    JOIN stock_operations reversal_operation ON reversal_operation.id = reversal.operation_id
 			    WHERE reversal.reversal_of = m.id AND reversal.batch_id = m.batch_id AND reversal.kind = 'SPOILAGE'
-			        AND reversal_operation.posted_at >= :from AND reversal_operation.posted_at < :until
+			        AND COALESCE(reversal_operation.effective_at, reversal_operation.posted_at) >= :from
+			        AND COALESCE(reversal_operation.effective_at, reversal_operation.posted_at) < :until
 			)
 			""";
 		return """
@@ -107,7 +109,7 @@ public class NetProfitService {
 			SELECT branch_id, currency, occurred_at, 0 AS revenue, 0 AS cogs, amount AS expense,
 			    0 AS loss, 0 AS unknown_costs FROM expense_events
 			UNION ALL
-			SELECT b.branch_id, COALESCE(b.currency, 'UNKNOWN') AS currency, o.posted_at AS occurred_at,
+			SELECT b.branch_id, COALESCE(b.currency, 'UNKNOWN') AS currency, COALESCE(o.effective_at, o.posted_at) AS occurred_at,
 			    0 AS revenue, 0 AS cogs, 0 AS expense,
 			""" + loss + " AS loss, CASE WHEN " + loss + " IS NULL AND NOT (" + reversalInRange + """
 			) THEN 1 ELSE 0 END AS unknown_costs

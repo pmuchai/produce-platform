@@ -787,6 +787,11 @@
         });
         const target = new URL(window.location.href);
         target.searchParams.set('saved', '1');
+        if (resource === 'spoilage' || resource === 'spoilage-dates') {
+          target.searchParams.set('start', data.spoilageDate);
+          target.searchParams.set('end', data.spoilageDate);
+          target.searchParams.delete('page');
+        }
         target.hash = resource === 'receipts' ? 'stock-batches' : resource === 'thresholds' ? 'stock-balances' : 'stock-history';
         window.history.replaceState(null, '', target);
         window.location.reload();
@@ -819,6 +824,40 @@
           receiptLines.querySelectorAll('.receipt-line').forEach(updateReceiptGrades);
           updateDeliveryReference();
         }, 0);
+      }
+    });
+  });
+  document.querySelectorAll('[data-spoilage-date]').forEach(button => {
+    button.addEventListener('click', () => {
+      const panel = document.querySelector('#spoilage-date-correction');
+      const form = panel.querySelector('form');
+      form.reset();
+      form.elements.namedItem('branchId').value = button.dataset.branch;
+      form.elements.namedItem('movementId').value = button.dataset.id;
+      form.elements.namedItem('expectedVersion').value = button.dataset.version;
+      form.elements.namedItem('spoilageDate').value = button.dataset.date;
+      panel.hidden = false;
+      panel.scrollIntoView({behavior: 'smooth', block: 'center'});
+      form.elements.namedItem('spoilageDate').focus({preventScroll: true});
+    });
+  });
+  document.querySelectorAll('[data-spoilage-history]').forEach(details => {
+    details.addEventListener('toggle', async () => {
+      if (!details.open || details.dataset.loaded) return;
+      const container = details.querySelector('[data-date-history]');
+      container.textContent = 'Loading...';
+      try {
+        const history = await request(`api/inventory/spoilage-dates?movementId=${encodeURIComponent(details.dataset.id)}`);
+        container.replaceChildren();
+        if (!history.length) container.textContent = 'No date changes.';
+        history.forEach(change => {
+          const entry = document.createElement('p');
+          entry.textContent = `${change.previousDate} to ${change.correctedDate} / ${change.actorName} / ${change.correctedAt} / ${change.reason}`;
+          container.append(entry);
+        });
+        details.dataset.loaded = '1';
+      } catch (error) {
+        container.textContent = error.message;
       }
     });
   });

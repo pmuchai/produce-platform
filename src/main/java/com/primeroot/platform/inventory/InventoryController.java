@@ -3,6 +3,7 @@ package com.primeroot.platform.inventory;
 import java.net.URI;
 import java.time.LocalDate;
 import java.util.UUID;
+import java.util.List;
 
 import com.primeroot.platform.inventory.InventoryDtos.ChangeRequest;
 import com.primeroot.platform.inventory.InventoryDtos.BatchPage;
@@ -61,6 +62,16 @@ public class InventoryController {
 
 	@PostMapping("/spoilage")
 	public OperationResponse spoil(@Valid @RequestBody ChangeRequest request) { return inventory.spoil(request); }
+
+	@PostMapping("/spoilage-dates")
+	public OperationResponse correctSpoilageDate(@Valid @RequestBody InventoryDtos.SpoilageDateRequest request) {
+		return inventory.correctSpoilageDate(request);
+	}
+
+	@GetMapping("/spoilage-dates")
+	public List<InventoryDtos.DateCorrectionResponse> spoilageDateHistory(@RequestParam UUID movementId) {
+		return inventory.spoilageDateHistory(movementId);
+	}
 
 	@PostMapping("/adjustments")
 	public OperationResponse adjust(@Valid @RequestBody ChangeRequest request) { return inventory.adjust(request); }
