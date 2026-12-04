@@ -31,12 +31,183 @@ class InventoryIntegrationTests extends OidcTestSupport {
 
 	@BeforeEach
 	void reset() {
-		for (var table : List.of("audit_events", "stock_movements", "stock_batches", "stock_operations",
+		for (var table : List.of("audit_events", "spoilage_date_corrections", "stock_movements", "stock_batches", "stock_operations",
 				"stock_thresholds", "product_packaging", "products", "product_classifications", "produce_types",
 				"user_branches", "staff_users", "branches")) {
 			jdbc.update("DELETE FROM " + table);
 		}
 		staff.bootstrap("admin", "Inventory Administrator", OidcTestProvider.ADMIN_SUBJECT);
+	}
+
+	@Test
+	void spoilageDateAndAuditedCorrectionsMoveLossesBetweenPeriodsWithoutChangingStockOrPosting() throws Exception {
+		try (var admin = browser()) {
+			admin.adminLogin();
+			var branch = branch(admin, "MAIN");
+			var product = product(admin);
+			var oldDate = today.withDayOfMonth(1).minusDays(1);
+			var receipt = new java.util.HashMap<>(receipt(branch, List.of(line(product, "KG", "10", "DATED"))));
+			receipt.put("receivedDate", oldDate.minusDays(1).toString());
+			var received = admin.body(admin.mutate("POST", "/api/inventory/receipts", receipt));
+			var batch = received.get("movements").get(0).get("batchId").asText();
+			var request = new java.util.HashMap<>(change(branch, batch, "2", "Rotten"));
+			request.put("spoilageDate", oldDate.toString());
+			var response = admin.mutate("POST", "/api/inventory/spoilage", request);
+			assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(200);
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage", request).statusCode()).isEqualTo(200);
+			var posted = admin.body(response).get("movements").get(0);
+			var movement = posted.get("id").asText();
+			var operation = UUID.fromString(posted.get("operationId").asText());
+			assertThat(posted.get("spoilageDate").asText()).isEqualTo(oldDate.toString());
+			assertThat(posted.get("postedAt").asText()).startsWith(today.toString());
+			assertThat(admin.get("/ui/stock?start=" + oldDate + "&end=" + oldDate).body())
+				.contains("Spoilage: " + oldDate, "Edit date", "Date history", "name=\"spoilageDate\"");
+			assertThat(admin.body(admin.get("/api/inventory?start=" + oldDate + "&end=" + oldDate))
+				.get("movements").size()).isEqualTo(1);
+			assertThat(admin.body(admin.get("/api/inventory?start=" + oldDate + "&end=" + oldDate))
+				.get("balances").get(0).get("spoilage").asText()).isEqualTo("2.000000");
+			var lossUrl = "/api/finance/reports/net-profit?start=" + oldDate + "&end=" + oldDate;
+			var priorTotal = admin.body(admin.get(lossUrl)).get("totals").get(0);
+			assertThat(priorTotal.get("stockLosses").asText()).isEqualTo("160.00");
+			assertThat(priorTotal.get("netProfit").asText()).isEqualTo("-160.00");
+			assertThat(admin.get("/home?month=" + oldDate.toString().substring(0, 7)).body())
+				.contains("data-spoilage-count=\"1\"", "data-amount=\"160.00\"");
+			assertThat(admin.get("/home").body()).contains("data-spoilage-count=\"0\"");
+			assertThat(admin.get("/ui/reports/stock-losses?start=" + oldDate + "&end=" + oldDate).body())
+				.contains("160.00", "Tomatoes");
+			var stockBefore = jdbc.queryForMap("SELECT quantity, remaining_cost FROM stock_batches WHERE id = ?", UUID.fromString(batch));
+			var ledgerBefore = jdbc.queryForMap("SELECT quantity, cost_change FROM stock_movements WHERE id = ?", UUID.fromString(movement));
+			var postingBefore = jdbc.queryForMap("SELECT posted_at, actor_id, notes, request_hash FROM stock_operations WHERE id = ?", operation);
+			var correction = Map.of("requestId", UUID.randomUUID(), "branchId", branch, "movementId", movement,
+				"spoilageDate", today.toString(), "expectedVersion", 0, "reason", "Correct loss day");
+			var corrected = admin.mutate("POST", "/api/inventory/spoilage-dates", correction);
+			assertThat(corrected.statusCode()).withFailMessage(corrected.body()).isEqualTo(200);
+			assertThat(admin.body(corrected).get("movements").get(0).get("version").asLong()).isEqualTo(1);
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", correction).statusCode()).isEqualTo(200);
+			assertThat(admin.body(admin.get(lossUrl)).get("totals").isEmpty()).isTrue();
+			var current = admin.body(admin.get("/api/finance/reports/net-profit?start=" + today + "&end=" + today)).get("totals").get(0);
+			assertThat(current.get("netProfit").asText()).isEqualTo("-160.00");
+			assertThat(admin.get("/home").body()).contains("data-spoilage-count=\"1\"");
+			assertThat(admin.get("/home?month=" + oldDate.toString().substring(0, 7)).body()).contains("data-spoilage-count=\"0\"");
+			assertThat(jdbc.queryForMap("SELECT quantity, remaining_cost FROM stock_batches WHERE id = ?", UUID.fromString(batch))).isEqualTo(stockBefore);
+			assertThat(jdbc.queryForMap("SELECT quantity, cost_change FROM stock_movements WHERE id = ?", UUID.fromString(movement))).isEqualTo(ledgerBefore);
+			assertThat(jdbc.queryForMap("SELECT posted_at, actor_id, notes, request_hash FROM stock_operations WHERE id = ?", operation)).isEqualTo(postingBefore);
+			assertThat(count("stock_movements")).isEqualTo(2);
+			assertThat(count("spoilage_date_corrections")).isEqualTo(1);
+			assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE action = 'SPOILAGE_DATE_CORRECTED'", Integer.class)).isEqualTo(1);
+			var history = admin.body(admin.get("/api/inventory/spoilage-dates?movementId=" + movement));
+			assertThat(history.size()).isEqualTo(1);
+			assertThat(history.get(0).get("previousDate").asText()).isEqualTo(oldDate.toString());
+			assertThat(history.get(0).get("correctedDate").asText()).isEqualTo(today.toString());
+			assertThat(history.get(0).get("reason").asText()).isEqualTo("Correct loss day");
+			assertThat(admin.mutate("POST", "/api/inventory/reversals", reverse(branch, movement, "Undo")).statusCode()).isEqualTo(200);
+			assertThat(admin.body(admin.get("/api/finance/reports/net-profit?start=" + today + "&end=" + today))
+				.get("totals").get(0).get("netProfit").asText()).isEqualTo("0.00");
+			assertLedgerMatchesBatches();
+		}
+	}
+
+	@Test
+	void spoilageDateValidationPermissionsAndStaleOrReversedCorrectionsAreEnforced() throws Exception {
+		try (var admin = browser(); var scoped = browser()) {
+			admin.adminLogin();
+			var branch = branch(admin, "MAIN");
+			var other = branch(admin, "OTHER");
+			var product = product(admin);
+			var receipt = new java.util.HashMap<>(receipt(branch, List.of(line(product, "KG", "10", "DATES"))));
+			receipt.put("receivedDate", today.minusDays(2).toString());
+			var received = admin.body(admin.mutate("POST", "/api/inventory/receipts", receipt));
+			var batch = received.get("movements").get(0).get("batchId").asText();
+			for (var date : List.of(today.plusDays(1).toString(), today.minusDays(3).toString(), "1969-12-31", "not-a-date")) {
+				var invalid = new java.util.HashMap<>(change(branch, batch, "1", "Loss"));
+				invalid.put("spoilageDate", date);
+				assertThat(admin.mutate("POST", "/api/inventory/spoilage", invalid).statusCode()).isEqualTo(400);
+			}
+			var legacyRequest = change(branch, batch, "1", "Legacy client");
+			var posted = admin.body(admin.mutate("POST", "/api/inventory/spoilage", legacyRequest)).get("movements").get(0);
+			assertThat(posted.get("spoilageDate").asText()).isEqualTo(today.toString());
+			var actor = jdbc.queryForObject("SELECT actor_id FROM stock_operations WHERE id = ?", UUID.class, UUID.fromString(posted.get("operationId").asText()));
+			record LegacyChange(UUID requestId, UUID branchId, UUID batchId, BigDecimal quantity, String reason) {}
+			var legacy = json.readValue(json.writeValueAsString(legacyRequest), LegacyChange.class);
+			assertThat(jdbc.queryForObject("SELECT request_hash FROM stock_operations WHERE id = ?", String.class, legacy.requestId()))
+				.isEqualTo(com.primeroot.platform.inventory.PostingFingerprint.of(json, com.primeroot.platform.inventory.StockOperation.Kind.SPOILAGE, actor, legacy));
+			var movement = posted.get("id").asText();
+			var correction = new java.util.HashMap<String, Object>(Map.of("requestId", UUID.randomUUID(), "branchId", branch,
+				"movementId", movement, "spoilageDate", today.minusDays(1).toString(), "expectedVersion", 0, "reason", "Correct day"));
+			for (var date : List.of(today.plusDays(1), today.minusDays(3), LocalDate.of(1969, 12, 31), today)) {
+				var invalid = new java.util.HashMap<>(correction);
+				invalid.put("spoilageDate", date.toString());
+				assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(400);
+			}
+			var invalid = new java.util.HashMap<>(correction);
+			invalid.put("reason", " ");
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(400);
+			invalid = new java.util.HashMap<>(correction);
+			invalid.put("movementId", received.get("movements").get(0).get("id").asText());
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(409);
+			invalid = new java.util.HashMap<>(correction);
+			invalid.put("branchId", other);
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(404);
+			assertThat(admin.mutate("POST", "/api/users", Map.of("username", "spoilage.editor", "fullName", "Spoilage Editor",
+				"subject", "spoilage-editor", "allBranches", false, "branchIds", List.of(other))).statusCode()).isEqualTo(201);
+			scoped.login("spoilage-editor", List.of("STOCK_VIEW", "STOCK_SPOILAGE"), OidcTestProvider.Fault.NONE);
+			assertThat(scoped.mutate("POST", "/api/inventory/spoilage-dates", correction).statusCode()).isEqualTo(403);
+			assertThat(scoped.get("/api/inventory/spoilage-dates?movementId=" + movement).statusCode()).isEqualTo(403);
+			scoped.login("spoilage-editor", List.of("STOCK_VIEW"), OidcTestProvider.Fault.NONE);
+			assertThat(scoped.mutate("POST", "/api/inventory/spoilage-dates", correction).statusCode()).isEqualTo(403);
+			assertThat(scoped.get("/ui/stock").body()).doesNotContain("data-spoilage-date", "data-stock=\"spoilage-dates\"");
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", correction).statusCode()).isEqualTo(200);
+			invalid = new java.util.HashMap<>(correction);
+			invalid.put("reason", "Changed retry");
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(409);
+			invalid = new java.util.HashMap<>(correction);
+			invalid.put("requestId", UUID.randomUUID());
+			invalid.put("spoilageDate", today.toString());
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(412);
+			var reversal = admin.mutate("POST", "/api/inventory/reversals", reverse(branch, movement, "Undo"));
+			assertThat(reversal.statusCode()).isEqualTo(200);
+			assertThat(admin.body(admin.get("/api/finance/reports/net-profit?start=" + today.minusDays(1) + "&end=" + today.minusDays(1)))
+				.get("totals").get(0).get("stockLosses").asText()).isEqualTo("80.00");
+			assertThat(admin.body(admin.get("/api/finance/reports/net-profit?start=" + today + "&end=" + today))
+				.get("totals").get(0).get("stockLosses").asText()).isEqualTo("-80.00");
+			invalid.put("expectedVersion", 1);
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(409);
+			invalid.put("movementId", admin.body(reversal).get("movements").get(0).get("id").asText());
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", invalid).statusCode()).isEqualTo(409);
+			assertThat(count("spoilage_date_corrections")).isEqualTo(1);
+			assertLedgerMatchesBatches();
+		}
+	}
+
+	@Test
+	void competingSpoilageDateCorrectionsCannotOverwriteEachOther() throws Exception {
+		try (var admin = browser(); var peer = browser()) {
+			admin.adminLogin();
+			peer.adminLogin();
+			var branch = branch(admin, "MAIN");
+			var product = product(admin);
+			var receipt = new java.util.HashMap<>(receipt(branch, List.of(line(product, "KG", "10", "CONCURRENT"))));
+			receipt.put("receivedDate", today.minusDays(3).toString());
+			var received = admin.body(admin.mutate("POST", "/api/inventory/receipts", receipt));
+			var posted = admin.body(admin.mutate("POST", "/api/inventory/spoilage",
+				change(branch, received.get("movements").get(0).get("batchId").asText(), "1", "Loss"))).get("movements").get(0);
+			var first = Map.of("requestId", UUID.randomUUID(), "branchId", branch, "movementId", posted.get("id").asText(),
+				"spoilageDate", today.minusDays(1).toString(), "expectedVersion", 0, "reason", "First editor");
+			var second = new java.util.HashMap<>(first);
+			second.put("requestId", UUID.randomUUID());
+			second.put("spoilageDate", today.minusDays(2).toString());
+			try (var pool = Executors.newFixedThreadPool(2)) {
+				var start = new CountDownLatch(1);
+				var one = pool.submit(() -> { start.await(); return admin.mutate("POST", "/api/inventory/spoilage-dates", first).statusCode(); });
+				var two = pool.submit(() -> { start.await(); return peer.mutate("POST", "/api/inventory/spoilage-dates", second).statusCode(); });
+				start.countDown();
+				assertThat(List.of(one.get(20, TimeUnit.SECONDS), two.get(20, TimeUnit.SECONDS)))
+					.contains(200).containsAnyOf(409, 412);
+			}
+			assertThat(count("spoilage_date_corrections")).isEqualTo(1);
+			assertThat(count("stock_movements")).isEqualTo(2);
+			assertLedgerMatchesBatches();
+		}
 	}
 
 	@Test

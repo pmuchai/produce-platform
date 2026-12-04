@@ -75,6 +75,38 @@ class TransferIntegrationTests extends OidcTestSupport {
 	}
 
 	@Test
+	void transferredBatchSpoilageDatesCannotPrecedeTransferArrival() throws Exception {
+		try (var admin = browser()) {
+			fixture(admin);
+			receive(admin, "10", "2", "DATED-TRANSFER", null);
+			var dispatched = admin.body(admin.mutate("POST", "/api/transfers", dispatch("10")));
+			var received = admin.mutate("POST", "/api/transfers/" + dispatched.get("transfer").get("id").asText() + "/receive",
+				receipt(arrivals(dispatched)));
+			assertThat(received.statusCode()).withFailMessage(received.body()).isEqualTo(200);
+			var batch = admin.body(received).get("allocations").get(0).get("destinationBatchId").asText();
+			var transferDate = jdbc.queryForObject("""
+				SELECT posted_at FROM stock_operations WHERE id =
+				(SELECT operation_id FROM stock_batches WHERE id = ?)
+				""", java.time.Instant.class, UUID.fromString(batch)).atOffset(ZoneOffset.UTC).toLocalDate();
+			assertThat(jdbc.queryForObject("SELECT received_date FROM stock_batches WHERE id = ?", LocalDate.class,
+				UUID.fromString(batch))).isEqualTo(transferDate);
+
+			var beforeArrival = transferDate.minusDays(1);
+			var invalid = new HashMap<String, Object>(Map.of("requestId", UUID.randomUUID(), "branchId", destination,
+				"batchId", batch, "quantity", "1", "reason", "Spoiled before arrival"));
+			invalid.put("spoilageDate", beforeArrival.toString());
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage", invalid).statusCode()).isEqualTo(400);
+
+			var posted = admin.body(admin.mutate("POST", "/api/inventory/spoilage",
+				Map.of("requestId", UUID.randomUUID(), "branchId", destination, "batchId", batch,
+					"quantity", "1", "reason", "Spoiled after arrival"))).get("movements").get(0);
+			var correction = Map.of("requestId", UUID.randomUUID(), "branchId", destination, "movementId", posted.get("id").asText(),
+				"spoilageDate", beforeArrival.toString(), "expectedVersion", 0, "reason", "Correct loss day");
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage-dates", correction).statusCode()).isEqualTo(400);
+		}
+	}
+
+	@Test
 	void fefoDispatchThenFinalArrivalPreservesTraceAndConservesCostsWithoutSalesOrGenericReversal() throws Exception {
 		try (var admin = browser()) {
 			fixture(admin);
@@ -119,7 +151,7 @@ class TransferIntegrationTests extends OidcTestSupport {
 				var row = jdbc.queryForMap("SELECT * FROM stock_batches WHERE id = ?", UUID.fromString(allocation.get("destinationBatchId").asText()));
 				assertThat(row.get("source_batch_id").toString()).isEqualTo(allocation.get("sourceBatchId").asText());
 				assertThat(row.get("product_id").toString()).isEqualTo(product);
-				assertThat(row.get("received_date").toString()).isEqualTo(today.minusDays(10).toString());
+				assertThat(row.get("received_date").toString()).isEqualTo(today.toString());
 				assertThat(row.get("expiry_date").toString()).isEqualTo(allocation.get("expiryDate").asText());
 				assertThat(allocation.get("produceType").asText()).isEqualTo("Onions");
 				assertThat(allocation.get("grade").asText()).isEqualTo("Grade A");

@@ -18,8 +18,9 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, UU
 
 	@Query("""
 		select m from StockMovement m where m.operation.branch.id in :branches
-		and m.operation.postedAt >= :from and m.operation.postedAt < :until
-		order by m.operation.postedAt desc, m.id
+		and coalesce(m.operation.effectiveAt, m.operation.postedAt) >= :from
+		and coalesce(m.operation.effectiveAt, m.operation.postedAt) < :until
+		order by coalesce(m.operation.effectiveAt, m.operation.postedAt) desc, m.id
 		""")
 	Page<StockMovement> history(List<UUID> branches, Instant from, Instant until, Pageable pageable);
 
@@ -33,7 +34,8 @@ public interface StockMovementRepository extends JpaRepository<StockMovement, UU
 	@Query("""
 		select m.batch.branch.id, m.batch.product.id, m.kind, sum(m.quantity)
 		from StockMovement m where m.operation.branch.id in :branches
-		and m.operation.postedAt >= :from and m.operation.postedAt < :until
+		and coalesce(m.operation.effectiveAt, m.operation.postedAt) >= :from
+		and coalesce(m.operation.effectiveAt, m.operation.postedAt) < :until
 		group by m.batch.branch.id, m.batch.product.id, m.kind
 		""")
 	List<Object[]> totals(List<UUID> branches, Instant from, Instant until);

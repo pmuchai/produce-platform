@@ -1017,7 +1017,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 			var capture = chrome.command("Page.captureScreenshot", Map.of("format", "png", "captureBeyondViewport", true));
 			Files.write(Path.of(stockScreenshot), java.util.Base64.getDecoder().decode(capture.get("data").asText()));
 		}
-		chrome.evaluate("document.querySelector('#stock-receipt').requestSubmit(); true");
+		chrome.evaluate("document.querySelector('#stock-receipt').elements.receivedDate.valueAsNumber -= 86400000; document.querySelector('#stock-receipt').requestSubmit(); true");
 		chrome.await("document.querySelector('#stock-receipt .form-message').classList.contains('error')");
 		assertThat(chrome.evaluate("document.querySelector('#stock-receipt .form-message').textContent").asText())
 			.contains("Secure request identifiers are unavailable");
@@ -1035,10 +1035,33 @@ class CatalogueBrowserTests extends OidcTestSupport {
 			const batch = [...f.elements.batchId.options].find(o => o.text.includes(' / Medium / UI_DELIVERY_LOT'));
 			f.elements.batchId.value = batch.value; f.elements.batchId.dispatchEvent(new Event('change'));
 			f.elements.quantity.value = '0.123456'; f.elements.reason.value = 'UI bruising';
+			f.elements.spoilageDate.valueAsNumber -= 86400000;
 			f.requestSubmit(); return true; })()
 			""");
 		chrome.await("document.querySelector('#stock-balances')?.innerText.includes('5.000000 KG') === true");
 		chrome.ready();
+		var spoilageDay = java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(1).toString();
+		assertThat(chrome.evaluate("new URL(location.href).searchParams.get('start')").asText()).isEqualTo(spoilageDay);
+		assertThat(chrome.evaluate("document.querySelector('#stock-history').innerText").asText()).contains("Spoilage: " + spoilageDay);
+		chrome.evaluate("""
+			(() => { const row = [...document.querySelectorAll('#stock-history tbody tr')]
+			.find(r => r.innerText.includes('UI bruising')); row.querySelector('[data-spoilage-date]').click();
+			const f = document.querySelector('form[data-stock="spoilage-dates"]');
+			f.elements.spoilageDate.value = f.elements.spoilageDate.max;
+			f.elements.reason.value = 'UI spoilage date correction'; f.requestSubmit(); return true; })()
+			""");
+		chrome.await("""
+			document.querySelector('[data-spoilage-date]')?.dataset.version === '1' &&
+			document.readyState === 'complete'
+			""");
+		chrome.ready();
+		assertThat(chrome.evaluate("document.querySelector('#stock-balances').innerText").asText()).contains("5.000000 KG");
+		assertThat(chrome.evaluate("new URL(location.href).searchParams.get('start')").asText())
+			.isEqualTo(java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString());
+		chrome.evaluate("document.querySelector('[data-spoilage-history]').open = true; true");
+		chrome.await("document.querySelector('[data-date-history]').innerText.includes('UI spoilage date correction')");
+		assertThat(chrome.evaluate("document.querySelector('[data-date-history]').innerText").asText())
+			.contains(spoilageDay, "Browser Administrator");
 		chrome.evaluate("""
 			(() => { const f = document.querySelector('form[data-stock="adjustments"]');
 			const batch = [...f.elements.batchId.options].find(o => o.text.includes(' / Small / UI_DELIVERY_LOT'));

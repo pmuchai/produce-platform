@@ -69,13 +69,14 @@ public class InventoryService {
 	private final StockMovementRepository movements;
 	private final StockThresholdRepository thresholds;
 	private final AuditRepository audit;
+	private final SpoilageDateCorrectionRepository dateCorrections;
 	private final JsonMapper json;
 	private final Currency businessCurrency;
 
 	public InventoryService(AccessService access, BranchRepository branches, ProductRepository products,
 			UnitRepository units, ClassificationRepository classifications, CatalogueQuantityService quantities, StockOperationRepository operations,
 			StockBatchRepository batches, StockMovementRepository movements,
-			StockThresholdRepository thresholds, AuditRepository audit, JsonMapper json,
+			StockThresholdRepository thresholds, AuditRepository audit, SpoilageDateCorrectionRepository dateCorrections, JsonMapper json,
 			@Value("${platform.inventory.currency}") String currency) {
 		this.access = access;
 		this.branches = branches;
@@ -88,6 +89,7 @@ public class InventoryService {
 		this.movements = movements;
 		this.thresholds = thresholds;
 		this.audit = audit;
+		this.dateCorrections = dateCorrections;
 		this.json = json;
 		this.businessCurrency = currency(currency);
 	}
@@ -153,16 +155,71 @@ public class InventoryService {
 			throw invalid("Spoilage requires a positive quantity; adjustments require a nonzero signed quantity");
 		}
 		var batch = batch(request.batchId(), branch.getId());
+		if (kind != Kind.SPOILAGE && request.spoilageDate() != null) {
+			throw invalid("A spoilage date can only be used for spoilage");
+		}
+		var spoilageDate = request.spoilageDate() == null ? LocalDate.now(ZoneOffset.UTC) : request.spoilageDate();
+		if (kind == Kind.SPOILAGE) validateSpoilageDate(spoilageDate, batch);
 		var quantity = kind == Kind.SPOILAGE ? request.quantity().negate() : request.quantity();
 		var cost = changeCost(batch, quantity);
 		apply(batch, quantity, cost);
-		var operation = operations.saveAndFlush(new StockOperation(request.requestId(), branch, actor.getId(),
-			kind, hash, null, request.reason().trim()));
+		var operation = new StockOperation(request.requestId(), branch, actor.getId(),
+			kind, hash, null, request.reason().trim());
+		if (kind == Kind.SPOILAGE && request.spoilageDate() != null) operation.setSpoilageDate(spoilageDate);
+		operations.saveAndFlush(operation);
 		var movement = new StockMovement(operation, batch, kind, quantity, null);
 		movement.setCostChange(cost);
 		movements.save(movement);
 		record(operation);
 		return response(operation.getId());
+	}
+
+	@Transactional
+	public OperationResponse correctSpoilageDate(InventoryDtos.SpoilageDateRequest request) {
+		var actor = access.requirePermission(Permission.STOCK_SPOILAGE);
+		var branch = lockBranch(request.branchId());
+		var movement = movements.findById(request.movementId())
+			.filter(item -> item.getBatch().getBranch().getId().equals(branch.getId()))
+			.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Stock movement not found in this branch"));
+		var operation = movement.getOperation();
+		if (movement.getKind() != Kind.SPOILAGE || operation.getKind() != Kind.SPOILAGE || movement.getReversalOf() != null) {
+			throw conflict("Only original spoilage entries can have their date changed");
+		}
+		var hash = fingerprint(Kind.SPOILAGE, actor.getId(), request);
+		var previous = dateCorrections.findById(request.requestId());
+		if (previous.isPresent()) {
+			if (!previous.get().getRequestHash().equals(hash)) throw conflict("Request ID already used for a different date correction");
+			return response(operation.getId());
+		}
+		if (movements.existsByReversalOfId(movement.getId())) throw conflict("Reversed spoilage cannot be edited");
+		if (operation.getVersion() != request.expectedVersion()) {
+			throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED, "Spoilage changed; reload before editing");
+		}
+		validateSpoilageDate(request.spoilageDate(), movement.getBatch());
+		if (operation.getSpoilageDate().equals(request.spoilageDate())) throw invalid("Choose a different spoilage date");
+		dateCorrections.save(new SpoilageDateCorrection(operation, actor, request, hash));
+		operation.setSpoilageDate(request.spoilageDate());
+		operations.flush();
+		audit.save(new AuditEvent(actor.getId(), "SPOILAGE_DATE_CORRECTED", "STOCK_OPERATION", operation.getId()));
+		return response(operation.getId());
+	}
+
+	public List<InventoryDtos.DateCorrectionResponse> spoilageDateHistory(UUID movementId) {
+		access.requirePermission(Permission.STOCK_VIEW);
+		var movement = movements.findById(movementId)
+			.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Stock movement not found"));
+		access.requireBranch(movement.getBatch().getBranch().getId());
+		return dateCorrections.findByOperationIdOrderByCorrectedAtAscIdAsc(movement.getOperation().getId()).stream()
+			.map(InventoryDtos.DateCorrectionResponse::from).toList();
+	}
+
+	private void validateSpoilageDate(LocalDate date, StockBatch batch) {
+		if (date.isBefore(LocalDate.of(1970, 1, 1)) || date.isBefore(batch.getReceivedDate())
+				|| (batch.getSourceBatch() != null
+					&& date.isBefore(batch.getOperation().getPostedAt().atOffset(ZoneOffset.UTC).toLocalDate()))
+				|| date.isAfter(LocalDate.now(ZoneOffset.UTC))) {
+			throw invalid("Spoilage date must be on or after batch receipt and between 1970-01-01 and today in UTC");
+		}
 	}
 
 	@Transactional

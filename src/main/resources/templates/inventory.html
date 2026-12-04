@@ -97,6 +97,7 @@
       <label>Batch<select name="batchId" data-batch-branch required><option value="">Choose batch</option>
         <option th:each="batch : ${batchPage.batches}" th:if="${batch.quantity.signum() > 0}" th:value="${batch.id}" th:attr="data-branch=${batch.branchId}" th:text="${batch.branch} + ' / ' + ${batch.product} + ' / ' + ${batch.grade == null ? 'Ungraded' : batch.grade} + ' / ' + ${batch.lotCode} + ' (' + ${batch.quantity} + ' ' + ${batch.baseUnit} + ')'"></option></select></label>
       <label>Quantity lost (base unit)<input name="quantity" type="number" min="0.000001" max="9999999999999.999999" step="0.000001" required></label>
+      <label>Spoilage date (UTC)<input name="spoilageDate" type="date" required min="1970-01-01" th:max="${today}" th:value="${today}"></label>
       <label>Reason<input name="reason" required maxlength="500"></label>
       <div th:replace="~{layout :: saveButtons}"></div>
     </form>
@@ -113,14 +114,20 @@
   </section>
   <section th:if="${page == 'stock' or page == 'movement-report'}" id="stock-history" class="panel"><h2>Posted movements</h2>
     <p class="hint" th:text="${inventory.movementCount} + ' movements'"></p>
-    <div class="table-scroll"><table><thead><tr><th>Posted (UTC) / actor</th><th>Branch / product / lot</th><th>Movement</th><th>Base quantity</th><th>Source / reason</th><th>Correction</th></tr></thead>
+    <div class="table-scroll"><table><thead><tr><th>Date / posted (UTC) / actor</th><th>Branch / product / lot</th><th>Movement</th><th>Base quantity</th><th>Source / reason</th><th>Correction</th></tr></thead>
       <tbody><tr th:each="movement : ${inventory.movements}">
-        <td><span th:text="${movement.postedAt}"></span><small th:text="${movement.actorId}"></small></td>
+        <td><strong th:if="${movement.spoilageDate != null}" th:text="'Spoilage: ' + ${movement.spoilageDate}"></strong><span th:text="${movement.postedAt}"></span><small th:text="${movement.actorId}"></small></td>
         <td><span th:text="${movement.branch} + ' / ' + ${movement.product}"></span><small th:text="${movement.grade == null ? 'Ungraded' : movement.grade}"></small><small th:text="${movement.lotCode}"></small></td>
         <td><span th:text="${movement.kind}"></span><small th:if="${movement.reversalOf != null}" th:text="'Reversal of ' + ${movement.reversalOf}"></small></td>
         <td th:text="${movement.quantity} + ' ' + ${movement.baseUnit}"></td>
         <td><span th:text="${movement.source}"></span><small th:text="${movement.notes}"></small></td>
         <td><span th:if="${movement.reversed}">Reversed</span>
+          <button th:if="${page == 'stock' and spoilStock and !movement.reversed and movement.reversalOf == null and movement.kind.name() == 'SPOILAGE'}"
+            type="button" class="secondary" data-spoilage-date
+            th:attr="data-id=${movement.id},data-branch=${movement.branchId},data-date=${movement.spoilageDate},data-version=${movement.version}">Edit date</button>
+          <details th:if="${movement.kind.name() == 'SPOILAGE' and movement.reversalOf == null}" data-spoilage-history th:attr="data-id=${movement.id}">
+            <summary>Date history</summary><div data-date-history></div>
+          </details>
           <span th:if="${movement.kind.name() == 'SALE' or movement.kind.name() == 'SALE_VOID'}">Use full sale void</span>
           <span th:if="${movement.kind.name() == 'TRANSFER_OUT' or movement.kind.name() == 'TRANSFER_IN'}">Final transfer movement</span>
           <button th:if="${page == 'stock' and adjustStock and !movement.reversed and movement.reversalOf == null and movement.kind.name() != 'SALE' and movement.kind.name() != 'SALE_VOID' and movement.kind.name() != 'TRANSFER_OUT' and movement.kind.name() != 'TRANSFER_IN'}" type="button" class="secondary"
@@ -131,6 +138,15 @@
       <a th:if="${inventory.page > 0}" th:href="@{${inventoryPath}(start=${period.start},end=${period.end},branchId=${selectedBranch},page=${inventory.page - 1})}">Previous</a>
       <a th:if="${(inventory.page + 1L) * 100 < inventory.movementCount}" th:href="@{${inventoryPath}(start=${period.start},end=${period.end},branchId=${selectedBranch},page=${inventory.page + 1})}">Next</a>
     </nav>
+  </section>
+  <section th:if="${page == 'stock' and spoilStock}" id="spoilage-date-correction" class="panel" hidden><h2>Change spoilage date</h2>
+    <form data-stock="spoilage-dates" class="editor">
+      <input name="branchId" type="hidden"><input name="expectedVersion" type="hidden">
+      <label>Movement ID<input name="movementId" required readonly></label>
+      <label>Spoilage date (UTC)<input name="spoilageDate" type="date" required min="1970-01-01" th:max="${today}"></label>
+      <label>Reason for date change<input name="reason" required maxlength="500"></label>
+      <div th:replace="~{layout :: saveButtons}"></div>
+    </form>
   </section>
   <section th:if="${page == 'stock' and adjustStock}" id="stock-reversal" class="panel"><h2>Reverse a movement</h2>
     <form data-stock="reversals" class="editor">

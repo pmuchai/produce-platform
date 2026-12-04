@@ -44,7 +44,21 @@ public final class InventoryDtos {
 
 	public record ChangeRequest(@NotNull UUID requestId, @NotNull UUID branchId, @NotNull UUID batchId,
 		@NotNull @Digits(integer = 13, fraction = 6) BigDecimal quantity,
+		@NotBlank @Size(max = 500) String reason,
+		@JsonInclude(JsonInclude.Include.NON_NULL) LocalDate spoilageDate) {
+	}
+
+	public record SpoilageDateRequest(@NotNull UUID requestId, @NotNull UUID branchId, @NotNull UUID movementId,
+		@NotNull LocalDate spoilageDate, @NotNull @PositiveOrZero Long expectedVersion,
 		@NotBlank @Size(max = 500) String reason) {
+	}
+
+	public record DateCorrectionResponse(LocalDate previousDate, LocalDate correctedDate, String actorName,
+		String reason, Instant correctedAt) {
+		static DateCorrectionResponse from(SpoilageDateCorrection correction) {
+			return new DateCorrectionResponse(correction.getPreviousDate(), correction.getCorrectedDate(),
+				correction.getActorName(), correction.getReason(), correction.getCorrectedAt());
+		}
 	}
 
 	public record ReverseRequest(@NotNull UUID requestId, @NotNull UUID branchId,
@@ -96,7 +110,8 @@ public final class InventoryDtos {
 	public record MovementResponse(UUID id, UUID operationId, UUID branchId, String branch,
 		UUID batchId, String product, String baseUnit, String lotCode, StockOperation.Kind kind,
 		@JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal quantity, Instant postedAt,
-		UUID actorId, String source, String notes, UUID reversalOf, boolean reversed, String grade) {
+		UUID actorId, String source, String notes, UUID reversalOf, boolean reversed, String grade,
+		LocalDate spoilageDate, long version) {
 		static MovementResponse from(StockMovement movement, boolean reversed) {
 			var batch = movement.getBatch();
 			var operation = movement.getOperation();
@@ -105,7 +120,8 @@ public final class InventoryDtos {
 				batch.getProduct().getBaseUnit().getCode(), batch.getLotCode(), movement.getKind(),
 				movement.getQuantity(), operation.getPostedAt(), operation.getActorId(), operation.getSource(),
 				operation.getNotes(), movement.getReversalOf() == null ? null : movement.getReversalOf().getId(), reversed,
-				batch.getGradeSnapshot());
+				batch.getGradeSnapshot(), movement.getKind() == StockOperation.Kind.SPOILAGE ? operation.getSpoilageDate() : null,
+				operation.getVersion());
 		}
 	}
 

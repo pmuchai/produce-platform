@@ -1,6 +1,8 @@
 package com.primeroot.platform.inventory;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import com.primeroot.platform.access.Branch;
@@ -14,6 +16,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import jakarta.persistence.Version;
 import org.springframework.data.domain.Persistable;
 
 @Entity
@@ -37,6 +40,9 @@ public class StockOperation implements Persistable<UUID> {
 	private String notes;
 	@Column(nullable = false, updatable = false)
 	private Instant postedAt = Instant.now();
+	private Instant effectiveAt;
+	@Version
+	private long version;
 	@Transient
 	private boolean fresh = true;
 
@@ -67,4 +73,9 @@ public class StockOperation implements Persistable<UUID> {
 	public String getSource() { return source; }
 	public String getNotes() { return notes; }
 	public Instant getPostedAt() { return postedAt; }
+	public LocalDate getSpoilageDate() {
+		return (effectiveAt == null ? postedAt : effectiveAt).atOffset(ZoneOffset.UTC).toLocalDate();
+	}
+	public void setSpoilageDate(LocalDate date) { effectiveAt = date.atStartOfDay().toInstant(ZoneOffset.UTC); }
+	public long getVersion() { return version; }
 }
