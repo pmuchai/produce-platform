@@ -86,6 +86,23 @@ jobs:
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: stable
+          install-dependencies: true
+
+      - name: Check headless Chrome startup
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          mkdir -p target/browser-profiles
+          test -x "$CHROME_PATH"
+          "$CHROME_PATH" --version
+          profile="$(mktemp -d "$RUNNER_TEMP/primeroot-chrome-XXXXXX")"
+          timeout 30s "$CHROME_PATH" --headless --disable-gpu --no-first-run \
+            --user-data-dir="$profile" --dump-dom about:blank \
+            > target/browser-profiles/smoke.html \
+            2> target/browser-profiles/browser.log || {
+              cat target/browser-profiles/browser.log
+              exit 1
+            }
 
       - name: Make Maven Wrapper executable
         run: chmod +x ./mvnw
@@ -102,5 +119,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: surefire-failsafe-reports-postgres
-          path: target/*-reports/
+          path: |
+            target/*-reports/
+            target/browser-profiles/**/browser.log
+            target/browser-profiles/smoke.html
           retention-days: 7
