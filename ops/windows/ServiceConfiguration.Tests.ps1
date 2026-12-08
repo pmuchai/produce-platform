@@ -1,5 +1,42 @@
 . "$PSScriptRoot\ServiceConfiguration.ps1"
 
+Describe 'Prime Root property line separators' {
+    BeforeAll {
+        . "$PSScriptRoot\ServiceConfiguration.ps1"
+    }
+
+    It 'rejects bare CR before lookup, sanitization, or preparation writes' {
+        $dbProperty = 'spring.datasource.' + 'password'
+        foreach ($propertiesText in @(
+            ($dbProperty + '=first-test-secret' + "`r" + 'spring.ai.openai.api-key=second-test-secret')
+            ($dbProperty + '=first-test-secret' + "`r`n" + 'other=value' + "`r" + 'spring.ai.openai.api-key=second-test-secret')
+        )) {
+            $properties = Join-Path $TestDrive 'application.properties'
+            $handoff = Join-Path $TestDrive 'handoff\configuration.bin'
+            [IO.File]::WriteAllText($properties, $propertiesText)
+            { Get-PrimeRootPropertyValue $propertiesText 'spring.ai.openai.api-key' } | Should -Throw
+            { ConvertTo-PrimeRootPublicProperties $propertiesText } | Should -Throw
+            { & "$PSScriptRoot\Prepare-LocalConfiguration.ps1" -PropertiesPath $properties -HandoffPath $handoff } |
+                Should -Throw
+            [IO.File]::ReadAllText($properties) | Should -Be $propertiesText
+            (Test-Path -LiteralPath (Split-Path -Parent $handoff)) | Should -Be $false
+        }
+    }
+
+    It 'continues to sanitize and resolve LF and CRLF properties' {
+        $dbProperty = 'spring.datasource.' + 'password'
+        foreach ($separator in @("`n", "`r`n")) {
+            $propertiesText = $dbProperty + '=first-test-secret' + $separator +
+                'spring.ai.openai.api-key=second-test-secret'
+            (Get-PrimeRootPropertyValue $propertiesText 'spring.ai.openai.api-key') | Should -Be 'second-test-secret'
+            $public = ConvertTo-PrimeRootPublicProperties $propertiesText
+            $public | Should -Not -Match 'first-test-secret|second-test-secret'
+            $public.Contains($dbProperty + '=${PRIMEROOT_DB_PASSWORD:}') | Should -Be $true
+            $public.Contains('spring.ai.openai.api-key=${PRIMEROOT_AZURE_OPENAI_API_KEY:}') | Should -Be $true
+        }
+    }
+}
+
 Describe 'Prime Root protected Windows service configuration' {
     BeforeEach {
         $script:environmentBefore = @{}

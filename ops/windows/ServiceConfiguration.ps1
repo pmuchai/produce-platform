@@ -1,5 +1,8 @@
 function Assert-PrimeRootSimpleProperties {
     param([string]$Text)
+    if ($Text -match '\r(?!\n)') {
+        throw 'Configuration migration does not support bare CR line separators. Source properties were not changed.'
+    }
     foreach ($line in [regex]::Split($Text, '\r\n|\n|\r')) {
         if ($line -match '^[ \t\f]*(?:[#!]|$)') { continue }
         if ($line -notmatch '^[ \t]*[A-Za-z0-9_.-]+[ \t]*=' -or $line.Contains('\')) {
