@@ -88,6 +88,15 @@ jobs:
           chrome-version: stable
           install-dependencies: true
 
+      - name: Configure Chrome sandbox helper
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          sandbox="$(dirname "$CHROME_PATH")/chrome-sandbox"
+          test -f "$sandbox"
+          sudo chown root:root "$sandbox"
+          sudo chmod 4755 "$sandbox"
+
       - name: Check headless Chrome startup
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
