@@ -10,12 +10,12 @@ Follow the repository's root `AGENTS.md` and inspect the nearest existing contro
 ## 1. Security, CSRF & Permission Scope
 - Enforce exact granular `app_roles` codes from `Permission.java`, never composite roles such as `ADMIN` or `OPERATIONS`.
 - Enforce the caller's local branch scope for branch-scoped operations; preserve global-only administration checks where required.
-- Reject inactive branches unless the existing workflow explicitly supports them (for example, receiving an already-dispatched transfer). Do not broaden exceptions.
+- Reject inactive branches unless explicitly supported. Transfer receipt requires an active destination; its source may be inactive. Do not broaden exceptions.
 - Preserve CSRF protection for browser mutations and the narrow existing signed-webhook exception. API errors use `application/problem+json` without secrets.
 - Require `PROFIT_VIEW` for carrying values, COGS, and profit, with server-side JSON/HTML masking. Preserve only the documented `STOCK_VIEW` exception for original inventory receipt costs.
 
 ## 2. Idempotency & Concurrency Control
-- Transactional ledger commands require a client UUID `requestId` fingerprinted against actor and normalized payload. An identical retry must not repeat side effects; mismatched payload/actor must return `409`.
+- Ledger commands require client UUID `requestId`; reuse `PostingFingerprint` without extra normalization. Identical retries must not repeat side effects; mismatched payload/actor returns `409`.
 - Do not assume every POST is a ledger command: administration, session operations, and read-only quotes have different existing contracts.
 - Preserve optimistic concurrency according to the module, not HTTP verb. Administration/catalogue updates use quoted `If-Match` versions and updated `ETag` responses (`428` missing, `412` stale). Inventory thresholds and supported date corrections use payload `expectedVersion`; preserve their existing validation/status behavior.
 - Acquire pessimistic branch locks before mutable balance checks, idempotency checks, and ledger posting. When more than one branch is involved, acquire locks in deterministic UUID order.
