@@ -112,7 +112,12 @@ DPAPI does not replace these filesystem protections.
 
 Tracked properties are replaced with environment placeholders, credential
 fallbacks are removed, chat defaults to off, and security debug logging is
-disabled. An encrypted recovery copy of the original configuration is retained
+disabled. Migration accepts single-line literal property keys with `=`
+separators and no backslash escapes. Unsupported syntax (including `:`
+separators, escaped keys and continued values) is rejected before source writes;
+it is never reported as successfully sanitized. Supported duplicate credential
+declarations are all sanitized, and value resolution uses the final declaration.
+An encrypted recovery copy of the original configuration is retained
 in the protected private directory. No plaintext secret backup, credential
 command-line argument, or machine-wide environment change is used.
 The result JSON names any current credentials also found in Git history,
@@ -123,7 +128,11 @@ If administrator approval must be deferred, first run
 `Prepare-LocalConfiguration.ps1 -HandoffPath C:\PRIVATE-LOCAL-DIRECTORY\configuration.bin`.
 Choose a **new dedicated directory outside the repository**. This creates a
 DPAPI-encrypted handoff readable only by the current user, Administrators and
-SYSTEM, verifies recovery, then sanitizes the source. Later, pass
+SYSTEM, verifies recovery, then sanitizes the source. The encrypted payload
+contains both the original properties and resolved Azure endpoint, deployment
+and key, so later import does not depend on the preparing terminal's environment.
+Missing or invalid Azure settings fail preparation before source changes.
+Existing raw-properties encrypted handoffs remain importable. Later, pass
 `-ProtectedConfigurationPath C:\PRIVATE-LOCAL-DIRECTORY\configuration.bin` to
 the configuration update command above, or supply it together with
 `-ApplicationJar` to configure and deploy in one elevated operation.
@@ -145,7 +154,10 @@ selected JAR and configuration before stopping the service. Each credential
 property must occur exactly once with its empty-fallback `PRIMEROOT_` placeholder;
 duplicate declarations, including escaped keys and continued lines, are rejected.
 Deployment keeps the old JAR and an encrypted configuration recovery snapshot
-in the protected private directory, verifies the copied JAR's SHA-256, sets
+in the protected private directory. The old JAR's backup must copy successfully
+and match its SHA-256 before it becomes eligible for rollback; partial or
+mismatching backups never replace the installed JAR or stop the running service.
+Deployment verifies the copied new JAR's SHA-256, sets
 Automatic startup, starts the service and waits for health `UP`. If an update
 fails after mutations begin, it restores the previous JAR, launcher/module,
 settings, Azure key, source properties, private-directory ACL and original

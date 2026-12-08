@@ -116,6 +116,56 @@ class AdminChatIntegrationTests extends OidcTestSupport {
 	}
 
 	@Test
+	void allIsABranchIdentifierAndOnlyOmittedOrBlankFiltersSelectEveryBranch() throws Exception {
+		try (var admin = browser()) {
+			admin.adminLogin();
+			fixture(admin);
+			var created = admin.mutate("POST", "/api/branches", Map.of(
+				"code", "ALL", "name", "All branches", "active", true));
+			assertThat(created.statusCode()).withFailMessage(created.body()).isEqualTo(201);
+			var branch = admin.body(created).get("id").asText();
+			var product = jdbc.queryForObject("SELECT id FROM products WHERE code = 'TOMATO_KG'", UUID.class);
+			var unit = jdbc.queryForObject("SELECT id FROM units_of_measure WHERE code = 'KG'", UUID.class);
+			var received = admin.mutate("POST", "/api/inventory/receipts", Map.of("requestId", UUID.randomUUID(),
+				"branchId", branch, "receivedDate", today.toString(), "source", "Farm", "currency", "KES",
+				"lines", List.of(Map.of("productId", product, "unitId", unit, "quantity", "3",
+					"lotCode", "CHAT_ALL", "purchaseUnitCost", "40"))));
+			assertThat(received.statusCode()).withFailMessage(received.body()).isEqualTo(201);
+			var batch = admin.body(received).get("movements").get(0).get("batchId").asText();
+			assertThat(admin.mutate("POST", "/api/inventory/spoilage", Map.of("requestId", UUID.randomUUID(),
+				"branchId", branch, "batchId", batch, "quantity", "1", "reason", "Damaged")).statusCode()).isEqualTo(200);
+			for (var filter : List.of("ALL", "all", "All branches")) {
+				CHAT.arguments = "{\"branchCode\":\"" + filter + "\"}";
+				CHAT.tool = "getStockOnHand";
+				assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Stock at branch " + filter))
+					.statusCode()).isEqualTo(200);
+				var stock = lastToolResult().get("data");
+				assertThat(stock.get("branchScope").asText()).isEqualTo("ALL");
+				assertThat(stock.get("rows")).hasSize(1);
+				assertThat(stock.get("rows").get(0).get("branchCode").asText()).isEqualTo("ALL");
+				assertThat(stock.get("rows").get(0).get("quantity").asText()).isEqualTo("2.000000");
+				CHAT.tool = "getProfitSummary";
+				assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Profit at branch " + filter))
+					.statusCode()).isEqualTo(200);
+				var profit = lastToolResult().get("data");
+				assertThat(profit.get("branchScope").asText()).isEqualTo("ALL");
+				assertThat(profit.get("totals").get(0).get("netProfit").asText()).isEqualTo("-40.00");
+			}
+			CHAT.tool = "getStockOnHand";
+			CHAT.arguments = "{}";
+			assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Stock across every branch"))
+				.statusCode()).isEqualTo(200);
+			assertThat(lastToolResult().get("data").get("rows")).hasSize(2);
+			CHAT.tool = "getProfitSummary";
+			CHAT.arguments = "{\"branchCode\":\"  \"}";
+			assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Profit across every branch"))
+				.statusCode()).isEqualTo(200);
+			assertThat(lastToolResult().get("data").get("branchScope").asText()).isEqualTo("All permitted branches");
+			assertThat(lastToolResult().get("data").get("totals").get(0).get("netProfit").asText()).isEqualTo("-200.00");
+		}
+	}
+
+	@Test
 	void profitKeepsCurrenciesSeparateAndUnknownCostProfitUnavailable() throws Exception {
 		try (var admin = browser()) {
 			admin.adminLogin();

@@ -75,6 +75,61 @@ logging.level.org.springframework.security=DEBUG
         [IO.File]::ReadAllText($properties) | Should Not Match 'azure-test-only-key'
     }
 
+    It 'rejects unsupported property syntax before preparation writes any source or handoff' {
+        foreach ($declaration in @(
+            'spring.datasource.password:synthetic-secret'
+            'spring.datasource.pass\u0077ord=synthetic-secret'
+            "spring.datasource.password=synthetic-\`n secret"
+            'spring.security.oauth2.client.registration.keycloak.client-secret synthetic-secret'
+            'spring.ai.openai.api-key=synthetic-secret\'
+        )) {
+            $input = $source + "`n" + $declaration
+            [IO.File]::WriteAllText($properties, $input)
+            $handoff = Join-Path $root ([Guid]::NewGuid().ToString('N') + '\configuration.bin')
+            { & "$PSScriptRoot\Prepare-LocalConfiguration.ps1" -PropertiesPath $properties -HandoffPath $handoff } |
+                Should Throw
+            [IO.File]::ReadAllText($properties) | Should Be $input
+            (Test-Path -LiteralPath (Split-Path -Parent $handoff)) | Should Be $false
+        }
+    }
+
+    It 'sanitizes all supported duplicate credentials and resolves the effective last declaration' {
+        $input = $source + "`nspring.ai.openai.api-key=second-test-only-key"
+        (Get-PrimeRootPropertyValue $input 'spring.ai.openai.api-key') | Should Be 'second-test-only-key'
+        $public = ConvertTo-PrimeRootPublicProperties $input
+        $public | Should Not Match 'azure-test-only-key|second-test-only-key'
+        [regex]::Matches($public, [regex]::Escape('spring.ai.openai.api-key=${PRIMEROOT_AZURE_OPENAI_API_KEY:}')).Count |
+            Should Be 2
+    }
+
+    It 'captures resolved Azure values for deferred import without the preparing environment' {
+        $input = @'
+spring.datasource.password=${PRIMEROOT_DB_PASSWORD:}
+spring.security.oauth2.client.registration.keycloak.client-secret=${PRIMEROOT_KEYCLOAK_CLIENT_SECRET:}
+spring.ai.openai.base-url=${PRIMEROOT_AZURE_OPENAI_BASE_URL:}
+spring.ai.openai.api-key=${PRIMEROOT_AZURE_OPENAI_API_KEY:}
+spring.ai.openai.chat.model=${PRIMEROOT_AZURE_OPENAI_DEPLOYMENT:}
+'@
+        [IO.File]::WriteAllText($properties, $input)
+        $env:PRIMEROOT_AZURE_OPENAI_BASE_URL = 'https://example.openai.azure.com/openai/v1/'
+        $env:PRIMEROOT_AZURE_OPENAI_API_KEY = 'environment-test-only-key'
+        $env:PRIMEROOT_AZURE_OPENAI_DEPLOYMENT = 'environment-test-model'
+        $handoff = Join-Path $root 'handoff\configuration.bin'
+        $null = & "$PSScriptRoot\Prepare-LocalConfiguration.ps1" -PropertiesPath $properties -HandoffPath $handoff
+        Clear-PrimeRootAzureEnvironment
+        $null = Import-PrimeRootChatSettings -PropertiesPath $properties -StartupRoot $root -ProtectedConfigurationPath $handoff
+        $settings = Get-Content -LiteralPath (Join-Path $root 'settings.json') -Raw | ConvertFrom-Json
+        $settings.AzureOpenAiBaseUrl | Should Be 'https://example.openai.azure.com/openai/v1/'
+        $settings.AzureOpenAiDeployment | Should Be 'environment-test-model'
+        (Unprotect-PrimeRootText ([IO.File]::ReadAllBytes((Join-Path $root 'private\azure-openai.bin')))) |
+            Should Be 'environment-test-only-key'
+        [IO.File]::ReadAllText($properties) | Should Not Match 'environment-test-only-key'
+        $env:PRIMEROOT_AZURE_OPENAI_API_KEY = 'other-test-only-key'
+        $null = Import-PrimeRootChatSettings -PropertiesPath $properties -StartupRoot $root -ProtectedConfigurationPath $handoff
+        (Unprotect-PrimeRootText ([IO.File]::ReadAllBytes((Join-Path $root 'private\azure-openai.bin')))) |
+            Should Be 'environment-test-only-key'
+    }
+
     It 'rejects incomplete Azure configuration before changing files' {
         [IO.File]::WriteAllText($properties, ($source -replace '(?m)^spring.ai.openai.api-key=.*', 'spring.ai.openai.api-key='))
         $before = [IO.File]::ReadAllText($properties)

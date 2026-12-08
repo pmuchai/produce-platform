@@ -82,6 +82,8 @@ function Invoke-PrimeRootServiceUpdate {
     $snapshot = $null
     $originalAcl = $null
     $mutating = $false
+    $serviceUpdateStarted = $false
+    $deploymentStarted = $false
     $configure = $ProtectedConfigurationPath -or -not $ApplicationJar
     try {
         if ($ApplicationJar) { Assert-PrimeRootSanitizedJar $ApplicationJar }
@@ -129,10 +131,16 @@ function Invoke-PrimeRootServiceUpdate {
         $installed = Join-Path $StartupRoot 'application.jar'
         $backup = $null
         if ($ApplicationJar) {
-            $backup = Join-Path $private ('application-before-chat-' + [Guid]::NewGuid().ToString('N') + '.jar')
-            Copy-Item -LiteralPath $installed -Destination $backup
+            $stage = 'Verifying application rollback backup'
+            $candidate = Join-Path $private ('application-before-chat-' + [Guid]::NewGuid().ToString('N') + '.jar')
+            Copy-Item -LiteralPath $installed -Destination $candidate
+            if ((Get-FileHash $candidate -Algorithm SHA256).Hash -ne (Get-FileHash $installed -Algorithm SHA256).Hash) {
+                throw 'The application backup does not match the installed JAR.'
+            }
+            $backup = $candidate
         }
         $stage = 'Stopping application service'
+        $serviceUpdateStarted = $true
         if ($wasRunning) { Invoke-OwnedService PrimeRootApplication stop }
         if (Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue) {
             throw 'Port 8080 is occupied by another process.'
@@ -146,6 +154,7 @@ function Invoke-PrimeRootServiceUpdate {
         }
         if ($ApplicationJar) {
             $stage = 'Deploying application'
+            $deploymentStarted = $true
             Copy-Item -LiteralPath $ApplicationJar -Destination $installed -Force
             if ((Get-FileHash $ApplicationJar -Algorithm SHA256).Hash -ne (Get-FileHash $installed -Algorithm SHA256).Hash) {
                 throw 'The deployed JAR hash does not match the build.'
@@ -169,22 +178,24 @@ function Invoke-PrimeRootServiceUpdate {
         $failure.Data['Stage'] = $stage
         if ($mutating) {
             try {
-                if ((Get-Service PrimeRootApplication).Status -ne 'Stopped') {
-                    Invoke-OwnedService PrimeRootApplication stop
-                }
-                foreach ($path in $snapshot.Keys) {
-                    if ($null -ne $snapshot[$path]) {
-                        [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($snapshot[$path]))
-                    } elseif (Test-Path -LiteralPath $path) {
-                        Remove-Item -LiteralPath $path
+                if ($serviceUpdateStarted) {
+                    if ((Get-Service PrimeRootApplication).Status -ne 'Stopped') {
+                        Invoke-OwnedService PrimeRootApplication stop
                     }
-                }
-                if ($backup -and (Test-Path -LiteralPath $backup)) {
-                    Copy-Item -LiteralPath $backup -Destination $installed -Force
+                    foreach ($path in $snapshot.Keys) {
+                        if ($null -ne $snapshot[$path]) {
+                            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($snapshot[$path]))
+                        } elseif (Test-Path -LiteralPath $path) {
+                            Remove-Item -LiteralPath $path
+                        }
+                    }
+                    if ($deploymentStarted -and $backup) {
+                        Copy-Item -LiteralPath $backup -Destination $installed -Force
+                    }
+                    Set-Service -Name PrimeRootApplication -StartupType $startType
                 }
                 Set-Acl -LiteralPath $private -AclObject $originalAcl
-                Set-Service -Name PrimeRootApplication -StartupType $startType
-                if ($wasRunning) {
+                if ($serviceUpdateStarted -and $wasRunning) {
                     Invoke-OwnedService PrimeRootApplication start
                     Wait-Ready -Url "$($previousSettings.ApplicationUrl)/actuator/health" -Health `
                         -TimeoutSeconds $previousSettings.ReadinessTimeoutSeconds

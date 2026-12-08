@@ -93,7 +93,7 @@ public class AdminChatTools {
 
 	private Selection branch(String value) {
 		if (value != null && value.length() > 120) return new Selection(null, null, clarify("Use a branch code or name of at most 120 characters."));
-		if (blank(value) || value.equalsIgnoreCase("all") || value.equalsIgnoreCase("all branches")) {
+		if (blank(value)) {
 			return new Selection(null, "All permitted branches", null);
 		}
 		var visible = branches.findAllByOrderByCode();

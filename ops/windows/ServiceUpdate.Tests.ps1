@@ -111,6 +111,7 @@ spring.ai.openai.chat.model=test-model
         $script:healthCalls = 0
         $script:failHealth = $false
         $script:failStop = $false
+        $script:backupFailure = $null
         Mock Get-CimInstance {
             [pscustomobject]@{ PathName = (Join-Path $root 'PrimeRootApplication.exe')
                 State = $script:serviceState; StartMode = $script:startMode }
@@ -119,6 +120,15 @@ spring.ai.openai.chat.model=test-model
         Mock Set-Service { param($Name, $StartupType) $script:startMode = $StartupType }
         Mock Set-Acl { }
         Mock Get-NetTCPConnection { }
+        Mock Copy-Item {
+            param($LiteralPath, $Destination, [switch]$Force)
+            if ($LiteralPath -eq (Join-Path $root 'application.jar') -and $script:backupFailure) {
+                [IO.File]::WriteAllText($Destination, 'partial-backup')
+                if ($script:backupFailure -eq 'throw') { throw 'Synthetic disk-full failure' }
+                return
+            }
+            [IO.File]::Copy($LiteralPath, $Destination, [bool]$Force)
+        }
         Mock Get-StartupSettings { Get-Content -LiteralPath (Join-Path $root 'settings.json') -Raw | ConvertFrom-Json }
         Mock Invoke-OwnedService {
             param($Name, $Action)
@@ -153,6 +163,27 @@ spring.ai.openai.chat.model=test-model
         Assert-MockCalled Set-Acl -Times 0 -Exactly -Scope It
         [IO.File]::ReadAllText((Join-Path $root 'settings.json')) | Should Be $oldSettings
         @(Get-ChildItem -LiteralPath (Join-Path $root 'private') -Filter '*backup*').Count | Should Be 0
+    }
+
+    It 'does not restore a partial backup or interrupt the service when backup copying fails' {
+        $script:backupFailure = 'throw'
+        { Invoke-PrimeRootServiceUpdate -StartupRoot $root -PropertiesPath $properties `
+            -ApplicationJar $jar -ScriptRoot $PSScriptRoot } | Should Throw
+        [IO.File]::ReadAllText((Join-Path $root 'application.jar')) | Should Be 'original-jar'
+        Assert-MockCalled Invoke-OwnedService -Times 0 -Exactly -Scope It
+        Assert-MockCalled Copy-Item -Times 0 -Exactly -Scope It -ParameterFilter {
+            $Destination -eq (Join-Path $root 'application.jar')
+        }
+        $script:serviceState | Should Be 'Running'
+    }
+
+    It 'rejects a completed but mismatching backup without replacing the installed JAR' {
+        $script:backupFailure = 'corrupt'
+        { Invoke-PrimeRootServiceUpdate -StartupRoot $root -PropertiesPath $properties `
+            -ApplicationJar $jar -ScriptRoot $PSScriptRoot } | Should Throw
+        [IO.File]::ReadAllText((Join-Path $root 'application.jar')) | Should Be 'original-jar'
+        Assert-MockCalled Invoke-OwnedService -Times 0 -Exactly -Scope It
+        $script:serviceState | Should Be 'Running'
     }
 
     It 'restores configuration, launcher, JAR and running state after combined deployment fails' {

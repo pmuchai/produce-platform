@@ -7,6 +7,9 @@ if (-not $PropertiesPath) {
     $PropertiesPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\src\main\resources\application.properties'))
 }
 . "$PSScriptRoot\ServiceConfiguration.ps1"
+$source = [IO.File]::ReadAllText($PropertiesPath)
+$public = ConvertTo-PrimeRootPublicProperties $source
+$handoff = New-PrimeRootConfigurationHandoff $source
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\') + '\'
 $HandoffPath = [IO.Path]::GetFullPath($HandoffPath)
 if ($HandoffPath.StartsWith($repository, [StringComparison]::OrdinalIgnoreCase)) {
@@ -27,12 +30,13 @@ foreach ($sid in $sids) {
         'ContainerInherit,ObjectInherit', 'None', 'Allow')))
 }
 Set-Acl -LiteralPath $directory -AclObject $acl
-$source = [IO.File]::ReadAllText($PropertiesPath)
-$public = ConvertTo-PrimeRootPublicProperties $source
-[IO.File]::WriteAllBytes($HandoffPath, (Protect-PrimeRootText $source))
-if ((Unprotect-PrimeRootText ([IO.File]::ReadAllBytes($HandoffPath))) -cne $source) {
+[IO.File]::WriteAllBytes($HandoffPath, (Protect-PrimeRootText $handoff))
+$recovered = Unprotect-PrimeRootText ([IO.File]::ReadAllBytes($HandoffPath))
+if ($recovered -cne $handoff -or -not (Read-PrimeRootConfigurationHandoff $recovered)) {
     throw 'Protected configuration verification failed; source properties were not changed.'
 }
 [IO.File]::WriteAllText($PropertiesPath, $public, (New-Object Text.UTF8Encoding($false)))
 $source = $null
+$handoff = $null
+$recovered = $null
 Write-Output 'Source credentials sanitized. The encrypted, access-restricted handoff is ready for an administrator.'

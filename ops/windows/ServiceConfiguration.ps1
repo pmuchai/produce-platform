@@ -1,7 +1,19 @@
+function Assert-PrimeRootSimpleProperties {
+    param([string]$Text)
+    foreach ($line in [regex]::Split($Text, '\r\n|\n|\r')) {
+        if ($line -match '^[ \t\f]*(?:[#!]|$)') { continue }
+        if ($line -notmatch '^[ \t]*[A-Za-z0-9_.-]+[ \t]*=' -or $line.Contains('\')) {
+            throw 'Configuration migration requires single-line literal property keys with = separators and no backslash escapes. Source properties were not changed.'
+        }
+    }
+}
+
 function Get-PrimeRootPropertyValue {
     param([string]$Text, [string]$Name)
-    $match = [regex]::Match($Text, '(?m)^[ \t]*' + [regex]::Escape($Name) + '[ \t]*=[ \t]*([^\r\n]*)')
-    if (-not $match.Success) { return '' }
+    Assert-PrimeRootSimpleProperties $Text
+    $matches = [regex]::Matches($Text, '(?m)^[ \t]*' + [regex]::Escape($Name) + '[ \t]*=[ \t]*([^\r\n]*)')
+    if (-not $matches.Count) { return '' }
+    $match = $matches[$matches.Count - 1]
     $value = $match.Groups[1].Value.Trim()
     $placeholder = [regex]::Match($value, '^\$\{([A-Z][A-Z0-9_]*)(?::(.*))?\}$')
     if ($placeholder.Success) {
@@ -14,6 +26,7 @@ function Get-PrimeRootPropertyValue {
 
 function ConvertTo-PrimeRootPublicProperties {
     param([string]$Text)
+    Assert-PrimeRootSimpleProperties $Text
     foreach ($name in @('DB_URL', 'DB_USERNAME', 'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_ISSUER_URI',
         'SESSION_COOKIE_SECURE', 'BOOTSTRAP_ADMIN_ENABLED', 'INVENTORY_CURRENCY')) {
         $Text = $Text.Replace('${' + $name + ':', '${PRIMEROOT_' + $name + ':')
@@ -68,6 +81,44 @@ function Unprotect-PrimeRootText {
     }
 }
 
+function Assert-PrimeRootAzureSettings {
+    param([string]$Endpoint, [string]$Deployment, [string]$Key)
+    $uri = $null
+    if (-not [Uri]::TryCreate($Endpoint, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
+        $uri.AbsolutePath.TrimEnd('/') -ne '/openai/v1' -or
+        [string]::IsNullOrWhiteSpace($Deployment) -or [string]::IsNullOrWhiteSpace($Key)) {
+        throw 'Provide an HTTPS Azure v1 endpoint, deployment name and API key before sanitizing.'
+    }
+}
+
+function New-PrimeRootConfigurationHandoff {
+    param([string]$Source)
+    $configuration = [ordered]@{
+        Format = 'PrimeRootConfiguration'
+        Version = 1
+        ApplicationProperties = $Source
+        AzureOpenAiBaseUrl = Get-PrimeRootPropertyValue $Source 'spring.ai.openai.base-url'
+        AzureOpenAiDeployment = Get-PrimeRootPropertyValue $Source 'spring.ai.openai.chat.model'
+        AzureOpenAiApiKey = Get-PrimeRootPropertyValue $Source 'spring.ai.openai.api-key'
+    }
+    Assert-PrimeRootAzureSettings $configuration.AzureOpenAiBaseUrl $configuration.AzureOpenAiDeployment $configuration.AzureOpenAiApiKey
+    return ($configuration | ConvertTo-Json -Compress)
+}
+
+function Read-PrimeRootConfigurationHandoff {
+    param([string]$Text)
+    if (-not $Text.TrimStart().StartsWith('{')) { return $null }
+    $configuration = $Text | ConvertFrom-Json
+    if ($configuration.Format -cne 'PrimeRootConfiguration' -or $configuration.Version -ne 1 -or
+        -not $configuration.ApplicationProperties) {
+        throw 'The protected configuration handoff format is unsupported.'
+    }
+    Assert-PrimeRootSimpleProperties $configuration.ApplicationProperties
+    Assert-PrimeRootAzureSettings $configuration.AzureOpenAiBaseUrl $configuration.AzureOpenAiDeployment $configuration.AzureOpenAiApiKey
+    return $configuration
+}
+
 function Import-PrimeRootChatSettings {
     param([string]$PropertiesPath, [string]$StartupRoot, [string]$RepositoryRoot,
         [string]$ProtectedConfigurationPath, [switch]$ValidateOnly)
@@ -86,22 +137,18 @@ function Import-PrimeRootChatSettings {
     $source = if ($ProtectedConfigurationPath) {
         Unprotect-PrimeRootText ([IO.File]::ReadAllBytes($ProtectedConfigurationPath))
     } else { $destinationSource }
+    $handoff = if ($ProtectedConfigurationPath) { Read-PrimeRootConfigurationHandoff $source } else { $null }
+    if ($handoff) { $source = $handoff.ApplicationProperties }
     $oldSettings = [IO.File]::ReadAllText($settingsPath)
     $settings = $oldSettings | ConvertFrom-Json
-    $endpoint = Get-PrimeRootPropertyValue $source 'spring.ai.openai.base-url'
-    $deployment = Get-PrimeRootPropertyValue $source 'spring.ai.openai.chat.model'
-    $key = Get-PrimeRootPropertyValue $source 'spring.ai.openai.api-key'
+    $endpoint = if ($handoff) { $handoff.AzureOpenAiBaseUrl } else { Get-PrimeRootPropertyValue $source 'spring.ai.openai.base-url' }
+    $deployment = if ($handoff) { $handoff.AzureOpenAiDeployment } else { Get-PrimeRootPropertyValue $source 'spring.ai.openai.chat.model' }
+    $key = if ($handoff) { $handoff.AzureOpenAiApiKey } else { Get-PrimeRootPropertyValue $source 'spring.ai.openai.api-key' }
     if (-not $endpoint) { $endpoint = $settings.AzureOpenAiBaseUrl }
     if (-not $deployment) { $deployment = $settings.AzureOpenAiDeployment }
     $oldKey = if (Test-Path -LiteralPath $keyPath) { [IO.File]::ReadAllBytes($keyPath) } else { $null }
     if (-not $key -and $oldKey) { $key = Unprotect-PrimeRootText $oldKey }
-    $uri = $null
-    if (-not [Uri]::TryCreate($endpoint, [UriKind]::Absolute, [ref]$uri) -or
-        $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
-        $uri.AbsolutePath.TrimEnd('/') -ne '/openai/v1' -or
-        [string]::IsNullOrWhiteSpace($deployment) -or [string]::IsNullOrWhiteSpace($key)) {
-        throw 'Provide an HTTPS Azure v1 endpoint, deployment name and API key before sanitizing.'
-    }
+    Assert-PrimeRootAzureSettings $endpoint $deployment $key
     $exposed = @()
     if ($RepositoryRoot) {
         $history = (& git -C $RepositoryRoot log --all -p --format= -- src/main/resources/application.properties) -join "`n"
@@ -150,6 +197,7 @@ function Import-PrimeRootChatSettings {
         $destinationSource = $null
         $backup = $null
         $key = $null
+        $handoff = $null
     }
     return [pscustomobject]@{ PreviouslyCommittedCredentialFields = @($exposed) }
 }
