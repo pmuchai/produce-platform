@@ -291,7 +291,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 					f.closest('details').open = true; f.elements.code.value = 'UI_TOMATO';
 					f.elements.name.value = 'UI Tomatoes'; f.requestSubmit(); return true; })()
 					""");
-				chrome.await("document.querySelector('#types table').innerText.includes('UI Tomatoes')");
+				chrome.await("document.querySelector('#types table')?.innerText.includes('UI Tomatoes') === true && document.readyState === 'complete'");
 				chrome.ready();
 				chrome.evaluate("""
 					(() => { const f = document.querySelector('form[data-resource="products"]');
@@ -300,7 +300,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 					f.elements.baseUnitId.value = '10000000-0000-0000-0000-000000000001';
 					f.requestSubmit(); return true; })()
 					""");
-				chrome.await("document.querySelector('#products table').innerText.includes('UI Tomato Product')");
+				chrome.await("document.querySelector('#products table')?.innerText.includes('UI Tomato Product') === true && document.readyState === 'complete'");
 				chrome.ready();
 				chrome.evaluate("document.querySelector('[data-edit=\"products\"]').click(); true");
 				chrome.await("document.querySelector('form[data-resource=\"products\"]').elements.id.value !== ''");
@@ -316,7 +316,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 					f.elements.unitId.value = '10000000-0000-0000-0000-000000000004';
 					f.elements.quantityInBaseUnit.value = '20.123456'; f.requestSubmit(); return true; })()
 					""");
-				chrome.await("document.querySelector('#packaging table').innerText.includes('20.123456')");
+				chrome.await("document.querySelector('#packaging table')?.innerText.includes('20.123456') === true && document.readyState === 'complete'");
 				chrome.ready();
 				chrome.evaluate("""
 					(() => { const f = document.querySelector('form[data-resource="convert"]');
@@ -1265,7 +1265,16 @@ class CatalogueBrowserTests extends OidcTestSupport {
 					.redirectError(profile.resolve("browser.log").toFile()).start();
 				var activePort = profile.resolve("DevToolsActivePort");
 				for (int attempt = 0; attempt < 200 && !Files.exists(activePort); attempt++) {
+					if (!process.isAlive()) break;
 					TimeUnit.MILLISECONDS.sleep(100);
+				}
+				if (!Files.exists(activePort)) {
+					var log = profile.resolve("browser.log");
+					var detail = Files.exists(log) ? Files.readString(log) : "No browser log was written.";
+					if (detail.length() > 8000) detail = detail.substring(detail.length() - 8000);
+					throw new java.io.IOException("Chrome did not become ready; "
+						+ (process.isAlive() ? "startup timed out" : "exit code " + process.exitValue())
+						+ ". Browser log: " + log + System.lineSeparator() + detail);
 				}
 				int debugPort = Integer.parseInt(Files.readAllLines(activePort).getFirst());
 				var request = HttpRequest.newBuilder(URI.create("http://localhost:" + debugPort + "/json/new?about:blank"))
