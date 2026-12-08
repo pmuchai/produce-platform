@@ -15,9 +15,9 @@ import org.springframework.core.env.Environment;
 public class AdminChatConfiguration {
 	@Bean
 	OpenAiChatModel adminChatModel(Environment environment) {
-		var endpoint = required(environment, "spring.ai.openai.base-url", "AZURE_OPENAI_BASE_URL");
-		var key = required(environment, "spring.ai.openai.api-key", "AZURE_OPENAI_API_KEY");
-		var deployment = required(environment, "spring.ai.openai.chat.model", "AZURE_OPENAI_DEPLOYMENT");
+		var endpoint = required(environment, "spring.ai.openai.base-url", "PRIMEROOT_AZURE_OPENAI_BASE_URL");
+		var key = required(environment, "spring.ai.openai.api-key", "PRIMEROOT_AZURE_OPENAI_API_KEY");
+		var deployment = required(environment, "spring.ai.openai.chat.model", "PRIMEROOT_AZURE_OPENAI_DEPLOYMENT");
 		var uri = URI.create(endpoint);
 		boolean loopback = "localhost".equalsIgnoreCase(uri.getHost()) || "127.0.0.1".equals(uri.getHost()) || "[::1]".equals(uri.getHost());
 		if (uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null

@@ -3,11 +3,11 @@
 Describe 'Prime Root protected Windows service configuration' {
     BeforeEach {
         $script:environmentBefore = @{}
-        foreach ($name in @('AZURE_OPENAI_BASE_URL', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_DEPLOYMENT',
-            'SPRING_AI_OPENAI_BASEURL', 'SPRING_AI_OPENAI_BASE_URL', 'SPRING_AI_OPENAI_APIKEY',
-            'SPRING_AI_OPENAI_API_KEY', 'SPRING_AI_OPENAI_CHAT_MODEL', 'PLATFORM_CHAT_ENABLED')) {
-            $script:environmentBefore[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        $script:environmentPattern = '^(PRIMEROOT_|DB_|KEYCLOAK_|SPRING_DATASOURCE_|SPRING_SECURITY_OAUTH2_CLIENT_|AZURE_OPENAI_|SPRING_AI_OPENAI_|PLATFORM_CHAT_ENABLED$)'
+        foreach ($item in (Get-ChildItem Env: | Where-Object Name -Match $environmentPattern)) {
+            $script:environmentBefore[$item.Name] = $item.Value
         }
+        Clear-PrimeRootConnectionEnvironment
         Clear-PrimeRootAzureEnvironment
         $script:root = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path (Join-Path $root 'private') -Force
@@ -28,6 +28,9 @@ logging.level.org.springframework.security=DEBUG
         [IO.File]::WriteAllBytes((Join-Path $root 'private\credentials.bin'), $credentials)
     }
     AfterEach {
+        foreach ($item in (Get-ChildItem Env: | Where-Object Name -Match $environmentPattern)) {
+            [Environment]::SetEnvironmentVariable($item.Name, $null, 'Process')
+        }
         foreach ($name in $environmentBefore.Keys) {
             [Environment]::SetEnvironmentVariable($name, $environmentBefore[$name], 'Process')
         }
@@ -37,9 +40,9 @@ logging.level.org.springframework.security=DEBUG
         $null = Import-PrimeRootChatSettings $properties $root
         $public = [IO.File]::ReadAllText($properties)
         $public | Should Not Match 'database-test-only|keycloak-test-only|azure-test-only-key|example.openai.azure.com|test-deployment'
-        $public.Contains('spring.datasource.password=${DB_PASSWORD:}') | Should Be $true
-        $public.Contains('spring.ai.openai.api-key=${AZURE_OPENAI_API_KEY:}') | Should Be $true
-        $public.Contains('platform.chat.enabled=${PLATFORM_CHAT_ENABLED:false}') | Should Be $true
+        $public.Contains('spring.datasource.password=${PRIMEROOT_DB_PASSWORD:}') | Should Be $true
+        $public.Contains('spring.ai.openai.api-key=${PRIMEROOT_AZURE_OPENAI_API_KEY:}') | Should Be $true
+        $public.Contains('platform.chat.enabled=${PRIMEROOT_CHAT_ENABLED:false}') | Should Be $true
         $public.Contains('logging.level.org.springframework.security=INFO') | Should Be $true
         $settings = Get-Content -LiteralPath (Join-Path $root 'settings.json') -Raw | ConvertFrom-Json
         $settings.AdminChatEnabled | Should Be $true
@@ -80,6 +83,15 @@ logging.level.org.springframework.security=DEBUG
         (Test-Path -LiteralPath (Join-Path $root 'private\azure-openai.bin')) | Should Be $false
     }
 
+    It 'validates complete configuration without writing settings, keys or backups' {
+        $before = [IO.File]::ReadAllText((Join-Path $root 'settings.json'))
+        $null = Import-PrimeRootChatSettings -PropertiesPath $properties -StartupRoot $root -ValidateOnly
+        [IO.File]::ReadAllText($properties) | Should Be $source
+        [IO.File]::ReadAllText((Join-Path $root 'settings.json')) | Should Be $before
+        (Test-Path -LiteralPath (Join-Path $root 'private\azure-openai.bin')) | Should Be $false
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'private') -Filter 'configuration-backup-*.bin').Count | Should Be 0
+    }
+
     It 'rejects insecure endpoints without writing a key' {
         [IO.File]::WriteAllText($properties, ($source -replace 'https://example', 'http://example'))
         { Import-PrimeRootChatSettings $properties $root } | Should Throw
@@ -92,10 +104,11 @@ logging.level.org.springframework.security=DEBUG
         $env:SPRING_AI_OPENAI_APIKEY = 'unrelated-spring-test-only'
         $settings = Get-Content -LiteralPath (Join-Path $root 'settings.json') -Raw | ConvertFrom-Json
         Set-PrimeRootAzureEnvironment $settings $root
-        $env:AZURE_OPENAI_API_KEY | Should Be 'azure-test-only-key'
-        $env:SPRING_AI_OPENAI_APIKEY | Should Be 'azure-test-only-key'
-        $env:AZURE_OPENAI_DEPLOYMENT | Should Be 'test-deployment'
-        $env:PLATFORM_CHAT_ENABLED | Should Be 'true'
+        $env:PRIMEROOT_AZURE_OPENAI_API_KEY | Should Be 'azure-test-only-key'
+        (Test-Path Env:AZURE_OPENAI_API_KEY) | Should Be $false
+        (Test-Path Env:SPRING_AI_OPENAI_APIKEY) | Should Be $false
+        $env:PRIMEROOT_AZURE_OPENAI_DEPLOYMENT | Should Be 'test-deployment'
+        $env:PRIMEROOT_CHAT_ENABLED | Should Be 'true'
         Clear-PrimeRootAzureEnvironment
         (Test-Path Env:AZURE_OPENAI_API_KEY) | Should Be $false
     }
@@ -103,7 +116,43 @@ logging.level.org.springframework.security=DEBUG
     It 'leaves chat disabled and removes unrelated credentials when service chat is off' {
         $env:AZURE_OPENAI_API_KEY = 'unrelated-test-only'
         Set-PrimeRootAzureEnvironment ([pscustomobject]@{ AdminChatEnabled = $false }) $root
-        $env:PLATFORM_CHAT_ENABLED | Should Be 'false'
+        $env:PRIMEROOT_CHAT_ENABLED | Should Be 'false'
         (Test-Path Env:AZURE_OPENAI_API_KEY) | Should Be $false
+    }
+
+    It 'overrides inherited database and OIDC settings only in the launch process' {
+        $conflicts = @('DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'KEYCLOAK_ISSUER_URI',
+            'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_CLIENT_SECRET', 'SPRING_DATASOURCE_URL',
+            'SPRING_DATASOURCE_USERNAME', 'SPRING_DATASOURCE_PASSWORD',
+            'SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_KEYCLOAK_ISSUERURI',
+            'SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_KEYCLOAK_ISSUER_URI',
+            'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENTID',
+            'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENT_ID',
+            'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENTSECRET',
+            'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENT_SECRET')
+        foreach ($name in $conflicts) {
+            [Environment]::SetEnvironmentVariable($name, 'other-project-test-only', 'Process')
+        }
+        $env:PRIMEROOT_DB_URL = 'stale-project-test-only'
+        $settings = [pscustomobject]@{
+            DatabaseUrl = 'jdbc:postgresql://127.0.0.1:5432/primeroot_test'
+            DatabaseUsername = 'service-test-user'
+            KeycloakIssuer = 'http://localhost:8081/realms/test'
+            KeycloakClientId = 'service-test-client'
+        }
+        $secrets = [pscustomobject]@{ DatabasePassword = 'db-test-only'; KeycloakClientSecret = 'oidc-test-only' }
+        Set-PrimeRootConnectionEnvironment $settings $secrets
+        foreach ($name in $conflicts) {
+            [Environment]::GetEnvironmentVariable($name, 'Process') | Should BeNullOrEmpty
+        }
+        $env:PRIMEROOT_DB_URL | Should Be $settings.DatabaseUrl
+        $env:PRIMEROOT_DB_USERNAME | Should Be $settings.DatabaseUsername
+        $env:PRIMEROOT_DB_PASSWORD | Should Be $secrets.DatabasePassword
+        $env:PRIMEROOT_KEYCLOAK_ISSUER_URI | Should Be $settings.KeycloakIssuer
+        $env:PRIMEROOT_KEYCLOAK_CLIENT_ID | Should Be $settings.KeycloakClientId
+        $env:PRIMEROOT_KEYCLOAK_CLIENT_SECRET | Should Be $secrets.KeycloakClientSecret
+        Clear-PrimeRootConnectionEnvironment
+        (Test-Path Env:PRIMEROOT_DB_PASSWORD) | Should Be $false
+        (Test-Path Env:PRIMEROOT_KEYCLOAK_CLIENT_SECRET) | Should Be $false
     }
 }

@@ -10,16 +10,11 @@ try {
         [Security.Cryptography.DataProtectionScope]::LocalMachine)
     try {
         $secrets = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-        $env:DB_PASSWORD = $secrets.DatabasePassword
-        $env:KEYCLOAK_CLIENT_SECRET = $secrets.KeycloakClientSecret
+        Set-PrimeRootConnectionEnvironment -Settings $settings -Secrets $secrets
     } finally {
         [Array]::Clear($bytes, 0, $bytes.Length)
         $secrets = $null
     }
-    $env:DB_URL = $settings.DatabaseUrl
-    $env:DB_USERNAME = $settings.DatabaseUsername
-    $env:KEYCLOAK_ISSUER_URI = $settings.KeycloakIssuer
-    $env:KEYCLOAK_CLIENT_ID = $settings.KeycloakClientId
     $env:JAVA_HOME = $settings.JavaHome
     $env:SERVER_ADDRESS = '127.0.0.1'
     $env:SERVER_PORT = '8080'
@@ -32,6 +27,6 @@ try {
     Write-Error 'Prime Root startup failed. Check the service settings and protected credential files.'
     exit 1
 } finally {
-    Remove-Item Env:DB_PASSWORD, Env:KEYCLOAK_CLIENT_SECRET -ErrorAction SilentlyContinue
+    Clear-PrimeRootConnectionEnvironment
     Clear-PrimeRootAzureEnvironment
 }

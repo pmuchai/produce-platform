@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AdminChatConfigurationTests {
 	private final ApplicationContextRunner context = new ApplicationContextRunner()
 		.withUserConfiguration(AdminChatConfiguration.class)
-		.withPropertyValues("AZURE_OPENAI_API_KEY=", "AZURE_OPENAI_DEPLOYMENT=", "AZURE_OPENAI_BASE_URL=");
+		.withPropertyValues("PRIMEROOT_AZURE_OPENAI_API_KEY=", "PRIMEROOT_AZURE_OPENAI_DEPLOYMENT=", "PRIMEROOT_AZURE_OPENAI_BASE_URL=");
 
 	@Test
 	void disabledChatDoesNotNeedCredentialsOrCreateAModel() {
@@ -21,7 +21,7 @@ class AdminChatConfigurationTests {
 	void enabledChatRejectsMissingConfiguration() {
 		context.withPropertyValues("platform.chat.enabled=true").run(application ->
 			assertThat(application).hasFailed().getFailure().hasRootCauseMessage(
-				"Admin chat requires spring.ai.openai.base-url or AZURE_OPENAI_BASE_URL"));
+				"Admin chat requires spring.ai.openai.base-url or PRIMEROOT_AZURE_OPENAI_BASE_URL"));
 	}
 
 	@Test

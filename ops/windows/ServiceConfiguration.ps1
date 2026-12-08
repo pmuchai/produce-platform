@@ -14,13 +14,18 @@ function Get-PrimeRootPropertyValue {
 
 function ConvertTo-PrimeRootPublicProperties {
     param([string]$Text)
+    foreach ($name in @('DB_URL', 'DB_USERNAME', 'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_ISSUER_URI',
+        'SESSION_COOKIE_SECURE', 'BOOTSTRAP_ADMIN_ENABLED', 'INVENTORY_CURRENCY')) {
+        $Text = $Text.Replace('${' + $name + ':', '${PRIMEROOT_' + $name + ':')
+        $Text = $Text.Replace('${' + $name + '}', '${PRIMEROOT_' + $name + '}')
+    }
     $replacements = [ordered]@{
-        'spring.datasource.password' = '${DB_PASSWORD:}'
-        'spring.security.oauth2.client.registration.keycloak.client-secret' = '${KEYCLOAK_CLIENT_SECRET:}'
-        'platform.chat.enabled' = '${PLATFORM_CHAT_ENABLED:false}'
-        'spring.ai.openai.base-url' = '${AZURE_OPENAI_BASE_URL:}'
-        'spring.ai.openai.api-key' = '${AZURE_OPENAI_API_KEY:}'
-        'spring.ai.openai.chat.model' = '${AZURE_OPENAI_DEPLOYMENT:}'
+        'spring.datasource.password' = '${PRIMEROOT_DB_PASSWORD:}'
+        'spring.security.oauth2.client.registration.keycloak.client-secret' = '${PRIMEROOT_KEYCLOAK_CLIENT_SECRET:}'
+        'platform.chat.enabled' = '${PRIMEROOT_CHAT_ENABLED:false}'
+        'spring.ai.openai.base-url' = '${PRIMEROOT_AZURE_OPENAI_BASE_URL:}'
+        'spring.ai.openai.api-key' = '${PRIMEROOT_AZURE_OPENAI_API_KEY:}'
+        'spring.ai.openai.chat.model' = '${PRIMEROOT_AZURE_OPENAI_DEPLOYMENT:}'
         'logging.level.org.springframework.security.oauth2' = 'INFO'
         'logging.level.org.springframework.security' = 'INFO'
     }
@@ -64,7 +69,8 @@ function Unprotect-PrimeRootText {
 }
 
 function Import-PrimeRootChatSettings {
-    param([string]$PropertiesPath, [string]$StartupRoot, [string]$RepositoryRoot, [string]$ProtectedConfigurationPath)
+    param([string]$PropertiesPath, [string]$StartupRoot, [string]$RepositoryRoot,
+        [string]$ProtectedConfigurationPath, [switch]$ValidateOnly)
     $private = Join-Path $StartupRoot 'private'
     $settingsPath = Join-Path $StartupRoot 'settings.json'
     $keyPath = Join-Path $private 'azure-openai.bin'
@@ -113,6 +119,9 @@ function Import-PrimeRootChatSettings {
     $settings | Add-Member NoteProperty AdminChatEnabled $true -Force
     $settings | Add-Member NoteProperty AzureOpenAiBaseUrl $endpoint -Force
     $settings | Add-Member NoteProperty AzureOpenAiDeployment $deployment -Force
+    if ($ValidateOnly) {
+        return [pscustomobject]@{ PreviouslyCommittedCredentialFields = @($exposed) }
+    }
     $backup = @{
         ApplicationProperties = $destinationSource
         ImportedConfiguration = $source
@@ -145,10 +154,38 @@ function Import-PrimeRootChatSettings {
     return [pscustomobject]@{ PreviouslyCommittedCredentialFields = @($exposed) }
 }
 
+function Clear-PrimeRootConnectionEnvironment {
+    foreach ($name in @('DB_URL', 'DB_USERNAME', 'DB_PASSWORD', 'KEYCLOAK_ISSUER_URI',
+        'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_CLIENT_SECRET', 'PRIMEROOT_DB_URL', 'PRIMEROOT_DB_USERNAME',
+        'PRIMEROOT_DB_PASSWORD', 'PRIMEROOT_KEYCLOAK_ISSUER_URI', 'PRIMEROOT_KEYCLOAK_CLIENT_ID',
+        'PRIMEROOT_KEYCLOAK_CLIENT_SECRET', 'SPRING_DATASOURCE_URL', 'SPRING_DATASOURCE_USERNAME',
+        'SPRING_DATASOURCE_PASSWORD', 'SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_KEYCLOAK_ISSUERURI',
+        'SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_KEYCLOAK_ISSUER_URI',
+        'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENTID',
+        'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENT_ID',
+        'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENTSECRET',
+        'SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_KEYCLOAK_CLIENT_SECRET')) {
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+}
+
+function Set-PrimeRootConnectionEnvironment {
+    param($Settings, $Secrets)
+    Clear-PrimeRootConnectionEnvironment
+    $env:PRIMEROOT_DB_URL = $Settings.DatabaseUrl
+    $env:PRIMEROOT_DB_USERNAME = $Settings.DatabaseUsername
+    $env:PRIMEROOT_DB_PASSWORD = $Secrets.DatabasePassword
+    $env:PRIMEROOT_KEYCLOAK_ISSUER_URI = $Settings.KeycloakIssuer
+    $env:PRIMEROOT_KEYCLOAK_CLIENT_ID = $Settings.KeycloakClientId
+    $env:PRIMEROOT_KEYCLOAK_CLIENT_SECRET = $Secrets.KeycloakClientSecret
+}
+
 function Clear-PrimeRootAzureEnvironment {
     foreach ($name in @('AZURE_OPENAI_BASE_URL', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_DEPLOYMENT',
         'SPRING_AI_OPENAI_BASEURL', 'SPRING_AI_OPENAI_BASE_URL', 'SPRING_AI_OPENAI_APIKEY',
-        'SPRING_AI_OPENAI_API_KEY', 'SPRING_AI_OPENAI_CHAT_MODEL', 'PLATFORM_CHAT_ENABLED')) {
+        'SPRING_AI_OPENAI_API_KEY', 'SPRING_AI_OPENAI_CHAT_MODEL', 'PLATFORM_CHAT_ENABLED',
+        'PRIMEROOT_AZURE_OPENAI_BASE_URL', 'PRIMEROOT_AZURE_OPENAI_API_KEY',
+        'PRIMEROOT_AZURE_OPENAI_DEPLOYMENT', 'PRIMEROOT_CHAT_ENABLED')) {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
 }
@@ -156,7 +193,7 @@ function Clear-PrimeRootAzureEnvironment {
 function Set-PrimeRootAzureEnvironment {
     param($Settings, [string]$StartupRoot)
     Clear-PrimeRootAzureEnvironment
-    $env:PLATFORM_CHAT_ENABLED = 'false'
+    $env:PRIMEROOT_CHAT_ENABLED = 'false'
     if ($Settings.AdminChatEnabled -ne $true) { return }
     $keyPath = Join-Path $StartupRoot 'private\azure-openai.bin'
     if (-not $Settings.AzureOpenAiBaseUrl -or -not $Settings.AzureOpenAiDeployment -or
@@ -165,9 +202,9 @@ function Set-PrimeRootAzureEnvironment {
     }
     $key = Unprotect-PrimeRootText ([IO.File]::ReadAllBytes($keyPath))
     if ([string]::IsNullOrWhiteSpace($key)) { throw 'The protected Azure API key is empty.' }
-    $env:AZURE_OPENAI_BASE_URL = $env:SPRING_AI_OPENAI_BASEURL = $env:SPRING_AI_OPENAI_BASE_URL = $Settings.AzureOpenAiBaseUrl
-    $env:AZURE_OPENAI_DEPLOYMENT = $env:SPRING_AI_OPENAI_CHAT_MODEL = $Settings.AzureOpenAiDeployment
-    $env:AZURE_OPENAI_API_KEY = $env:SPRING_AI_OPENAI_APIKEY = $env:SPRING_AI_OPENAI_API_KEY = $key
-    $env:PLATFORM_CHAT_ENABLED = 'true'
+    $env:PRIMEROOT_AZURE_OPENAI_BASE_URL = $Settings.AzureOpenAiBaseUrl
+    $env:PRIMEROOT_AZURE_OPENAI_DEPLOYMENT = $Settings.AzureOpenAiDeployment
+    $env:PRIMEROOT_AZURE_OPENAI_API_KEY = $key
+    $env:PRIMEROOT_CHAT_ENABLED = 'true'
     $key = $null
 }

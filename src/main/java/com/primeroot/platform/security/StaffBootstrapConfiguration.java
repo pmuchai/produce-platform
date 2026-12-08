@@ -16,9 +16,9 @@ public class StaffBootstrapConfiguration {
 
 	@Bean
 	ApplicationRunner bootstrapStaff(StaffService staff,
-			@Value("${BOOTSTRAP_ADMIN_USERNAME:}") String username,
-			@Value("${BOOTSTRAP_ADMIN_FULL_NAME:}") String fullName,
-			@Value("${BOOTSTRAP_ADMIN_SUBJECT:}") String subject) {
+			@Value("${PRIMEROOT_BOOTSTRAP_ADMIN_USERNAME:}") String username,
+			@Value("${PRIMEROOT_BOOTSTRAP_ADMIN_FULL_NAME:}") String fullName,
+			@Value("${PRIMEROOT_BOOTSTRAP_ADMIN_SUBJECT:}") String subject) {
 		return arguments -> {
 			if (staff.bootstrap(username, fullName, subject)) {
 				LOG.info("Approved the configured initial staff identity; disable bootstrap after setup");

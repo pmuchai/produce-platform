@@ -37,10 +37,10 @@ Set these on the **application process**, using deployment secrets for the key:
 
 | Spring property | Environment variable | Value |
 | --- | --- | --- |
-| `platform.chat.enabled` | `PLATFORM_CHAT_ENABLED` | `true` (defaults to `false`) |
-| `spring.ai.openai.base-url` | `SPRING_AI_OPENAI_BASEURL` or `AZURE_OPENAI_BASE_URL` | Full v1 URL, e.g. `https://YOUR-RESOURCE.openai.azure.com/openai/v1/` |
-| `spring.ai.openai.api-key` | `SPRING_AI_OPENAI_APIKEY` or `AZURE_OPENAI_API_KEY` | Azure resource API key |
-| `spring.ai.openai.chat.model` | `SPRING_AI_OPENAI_CHAT_MODEL` or `AZURE_OPENAI_DEPLOYMENT` | Your Azure **deployment name**, not necessarily the model family |
+| `platform.chat.enabled` | `PRIMEROOT_CHAT_ENABLED` | `true` (defaults to `false`) |
+| `spring.ai.openai.base-url` | `PRIMEROOT_AZURE_OPENAI_BASE_URL` | Full v1 URL, e.g. `https://YOUR-RESOURCE.openai.azure.com/openai/v1/` |
+| `spring.ai.openai.api-key` | `PRIMEROOT_AZURE_OPENAI_API_KEY` | Azure resource API key |
+| `spring.ai.openai.chat.model` | `PRIMEROOT_AZURE_OPENAI_DEPLOYMENT` | Your Azure **deployment name**, not necessarily the model family |
 
 Use the Azure OpenAI **v1 chat completions** endpoint, not a Responses API,
 legacy `/openai/deployments/...` URL, project URL or a Foundry Agent endpoint.
@@ -140,19 +140,34 @@ Build and test the sanitized application, then deploy:
   -ResultPath "$env:TEMP\primeroot-deploy-result.json"
 ```
 
-Deployment rejects JARs containing literal credential fallbacks, keeps the old
-JAR in the protected private directory, verifies the copied JAR's SHA-256,
-sets Automatic startup, starts the service and waits for health `UP`. If
-deployment fails it restores the previous JAR. The updated launcher explicitly
-sets the database, OIDC and chat environment for its Java child, overriding
-unrelated inherited project settings. API keys are never placed in WinSW XML
+All supplied paths are resolved before elevation. The updater validates the
+selected JAR and configuration before stopping the service. Each credential
+property must occur exactly once with its empty-fallback `PRIMEROOT_` placeholder;
+duplicate declarations, including escaped keys and continued lines, are rejected.
+Deployment keeps the old JAR and an encrypted configuration recovery snapshot
+in the protected private directory, verifies the copied JAR's SHA-256, sets
+Automatic startup, starts the service and waits for health `UP`. If an update
+fails after mutations begin, it restores the previous JAR, launcher/module,
+settings, Azure key, source properties, private-directory ACL and original
+startup/running state. A failed rollback is explicitly reported in the result
+JSON; recovery files remain available. Configuration-only updates preserve the
+original running/stopped state and check health if restarting a running service.
+When changing the launcher environment contract (for example to `PRIMEROOT_`
+variables), configure and deploy the matching JAR in the same operation using
+`-ProtectedConfigurationPath` and `-ApplicationJar`, rather than restarting an
+old JAR with the new launcher between steps. The updated launcher explicitly
+sets the database, OIDC and chat environment for its Java child using
+`PRIMEROOT_` variables, clearing conflicting inherited direct Spring database,
+Keycloak issuer/client and chat overrides in that process only. Windows-wide
+variables and other applications are unchanged. Existing service settings
+and encrypted credential stores need no field-name changes. API keys are never placed in WinSW XML
 or the committed JAR. Keep the installation's settings, private files and
 recovery backups outside Git; do not copy them into the repository.
 
 Run the isolated, synthetic-credential Windows tests with:
 
 ```powershell
-Invoke-Pester .\ops\windows\ServiceConfiguration.Tests.ps1
+Invoke-Pester .\ops\windows\*.Tests.ps1
 ```
 
 ## WhatsApp sales reporting (opt-in V1)
@@ -573,8 +588,8 @@ ports 8080 and 8081 allowed on the trusted private network.
 Use one consistent Keycloak issuer reachable by both devices:
 
 ```powershell
-$env:KEYCLOAK_ISSUER_URI = "http://192.168.100.206:8081/realms/produce-platform"
-$env:SESSION_COOKIE_SECURE = "false"
+$env:PRIMEROOT_KEYCLOAK_ISSUER_URI = "http://192.168.100.206:8081/realms/produce-platform"
+$env:PRIMEROOT_SESSION_COOKIE_SECURE = "false"
 ```
 
 In the `produce-platform` client, add the exact valid redirect URI
@@ -613,17 +628,28 @@ psql -h localhost -p 5432 -U primeroot_app -d primeroot_platform -W -c "SELECT c
 Set variables in the same PowerShell terminal used to start the application:
 
 ```powershell
-$env:DB_URL = "jdbc:postgresql://localhost:5432/primeroot_platform"
+$env:PRIMEROOT_DB_URL = "jdbc:postgresql://localhost:5432/primeroot_platform"
 $dbCredential = Get-Credential -UserName "primeroot_app" -Message "PostgreSQL application login"
-$env:DB_USERNAME = $dbCredential.UserName
-$env:DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
-$env:KEYCLOAK_ISSUER_URI = "http://localhost:8081/realms/produce-platform"
-$env:KEYCLOAK_CLIENT_ID = "produce-platform"
+$env:PRIMEROOT_DB_USERNAME = $dbCredential.UserName
+$env:PRIMEROOT_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+$env:PRIMEROOT_KEYCLOAK_ISSUER_URI = "http://localhost:8081/realms/produce-platform"
+$env:PRIMEROOT_KEYCLOAK_CLIENT_ID = "produce-platform"
 $clientCredential = Get-Credential -UserName "produce-platform" -Message "Enter the Keycloak client secret as the password"
-$env:KEYCLOAK_CLIENT_SECRET = $clientCredential.GetNetworkCredential().Password
+$env:PRIMEROOT_KEYCLOAK_CLIENT_SECRET = $clientCredential.GetNetworkCredential().Password
 ```
 
-`DB_URL`, `DB_USERNAME`, the issuer and client ID default to the values above.
+`PRIMEROOT_DB_URL`, `PRIMEROOT_DB_USERNAME` and the client ID have local defaults.
+Set the issuer explicitly to match the exact issuer advertised by your Keycloak.
+
+Database, Keycloak, Azure chat, bootstrap, inventory-currency and cookie-secure
+aliases now use `PRIMEROOT_` names. Rename older per-project environment settings;
+unprefixed aliases such as `DB_URL` and `AZURE_OPENAI_API_KEY` are deliberately
+not fallback values. `PLATFORM_CHAT_ENABLED` becomes `PRIMEROOT_CHAT_ENABLED`.
+Direct Spring environment overrides still take precedence during a manual
+Maven/IDE launch; remove conflicting `SPRING_DATASOURCE_*`, Keycloak and chat
+overrides from that launch environment. The Windows service launcher does this
+cleanup automatically for its database URL/credentials, Keycloak issuer/client
+and Azure chat settings.
 Both secrets are required and have no production fallback. Spring Boot does
 not automatically load `.env` files. All `.env` files, including `.env.example`,
 are ignored; never commit secrets or shared IDE run configurations containing
@@ -636,10 +662,10 @@ it does **not** create a Keycloak user or grant any Keycloak permission.
 With the environment above configured:
 
 ```powershell
-$env:BOOTSTRAP_ADMIN_ENABLED = "true"
-$env:BOOTSTRAP_ADMIN_SUBJECT = Read-Host "Keycloak user ID assigned the ADMIN composite"
-$env:BOOTSTRAP_ADMIN_USERNAME = "admin"
-$env:BOOTSTRAP_ADMIN_FULL_NAME = "Platform Administrator"
+$env:PRIMEROOT_BOOTSTRAP_ADMIN_ENABLED = "true"
+$env:PRIMEROOT_BOOTSTRAP_ADMIN_SUBJECT = Read-Host "Keycloak user ID assigned the ADMIN composite"
+$env:PRIMEROOT_BOOTSTRAP_ADMIN_USERNAME = "admin"
+$env:PRIMEROOT_BOOTSTRAP_ADMIN_FULL_NAME = "Platform Administrator"
 .\mvnw.cmd spring-boot:run
 ```
 
@@ -654,10 +680,10 @@ After the first successful startup, stop with Ctrl+C, remove the bootstrap
 settings, and restart normally:
 
 ```powershell
-Remove-Item Env:BOOTSTRAP_ADMIN_ENABLED
-Remove-Item Env:BOOTSTRAP_ADMIN_SUBJECT
-Remove-Item Env:BOOTSTRAP_ADMIN_USERNAME
-Remove-Item Env:BOOTSTRAP_ADMIN_FULL_NAME
+Remove-Item Env:PRIMEROOT_BOOTSTRAP_ADMIN_ENABLED
+Remove-Item Env:PRIMEROOT_BOOTSTRAP_ADMIN_SUBJECT
+Remove-Item Env:PRIMEROOT_BOOTSTRAP_ADMIN_USERNAME
+Remove-Item Env:PRIMEROOT_BOOTSTRAP_ADMIN_FULL_NAME
 .\mvnw.cmd spring-boot:run
 ```
 
@@ -677,8 +703,8 @@ submitted to this application.
 Remove secrets from the terminal environment when finished:
 
 ```powershell
-Remove-Item Env:DB_PASSWORD
-Remove-Item Env:KEYCLOAK_CLIENT_SECRET
+Remove-Item Env:PRIMEROOT_DB_PASSWORD
+Remove-Item Env:PRIMEROOT_KEYCLOAK_CLIENT_SECRET
 Remove-Variable dbCredential, clientCredential
 ```
 
@@ -1073,7 +1099,7 @@ ID is a new business operation, not an automatic duplicate-reference check.
 
 New receipts require `currency` and a `purchaseUnitCost` on every line.
 The business currency defaults to **Kenya Shilling (KES)** through
-`platform.inventory.currency=${INVENTORY_CURRENCY:KES}`. The receiving screen
+`platform.inventory.currency=${PRIMEROOT_INVENTORY_CURRENCY:KES}`. The receiving screen
 prefills it as a read-only field, and the server rejects another currency.
 Invalid currency configuration fails startup rather than assuming a currency.
 The currency is saved on each batch so configuration changes cannot reinterpret
@@ -1491,7 +1517,7 @@ fresh OIDC login after at most five minutes, or ID-token expiry if earlier.
 An existing Keycloak SSO session can make this reauthentication seamless.
 Local sessions also expire after 30 minutes of inactivity and do not survive
 application restarts. Cookies are HttpOnly and SameSite=Lax so the top-level
-GET OIDC callback works. Use HTTPS and `SESSION_COOKIE_SECURE=true` in deployed
+GET OIDC callback works. Use HTTPS and `PRIMEROOT_SESSION_COOKIE_SECURE=true` in deployed
 environments. Back-channel logout, clustered sessions and bearer-token APIs
 are outside this phase.
 

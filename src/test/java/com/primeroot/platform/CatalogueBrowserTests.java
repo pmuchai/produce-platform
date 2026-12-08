@@ -104,6 +104,25 @@ class CatalogueBrowserTests extends OidcTestSupport {
 					return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()
 					""").asBoolean()).as("Chat fits viewport %s", width).isTrue();
 			}
+			for (var viewport : new int[][] {{844, 390}, {390, 320}, {640, 280}}) {
+				chrome.command("Emulation.setDeviceMetricsOverride", Map.of(
+					"width", viewport[0], "height", viewport[1], "deviceScaleFactor", 1, "mobile", false));
+				assertThat(chrome.evaluate("""
+					(() => { const panel = document.querySelector('#admin-chat-panel');
+					return panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY === 'auto'; })()
+					""").asBoolean()).as("Chat scrolls in short viewport %sx%s", viewport[0], viewport[1]).isTrue();
+				for (var selector : new String[] {"#admin-chat-question", "#admin-chat-form button[type=submit]", "#admin-chat-clear"}) {
+					assertThat(chrome.evaluate("""
+						(() => { const control = document.querySelector('%s');
+						control.scrollIntoView({block:'center'});
+						const r = control.getBoundingClientRect();
+						const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+						return r.top >= 0 && r.bottom <= innerHeight && (hit === control || control.contains(hit)); })()
+						""".formatted(selector)).asBoolean()).as("Chat control %s is reachable", selector).isTrue();
+				}
+			}
+			chrome.command("Emulation.setDeviceMetricsOverride", Map.of(
+				"width", 390, "height", 844, "deviceScaleFactor", 1, "mobile", true));
 			chrome.evaluate("""
 				document.querySelector('#admin-chat-question').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); true
 				""");
