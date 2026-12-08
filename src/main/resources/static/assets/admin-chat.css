@@ -1,0 +1,24 @@
+.admin-chat { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 80; color: #183b32; font-size: .9rem; }
+.admin-chat .admin-chat-toggle { display: flex; align-items: center; gap: .5rem; border-radius: 2rem; background: #176745; color: white; box-shadow: 0 4px 18px #123d2e30; }
+.admin-chat-panel { position: absolute; right: 0; bottom: 3.75rem; width: min(25rem, calc(100vw - 2.5rem)); max-height: calc(100dvh - 7rem); display: flex; flex-direction: column; border: 1px solid #dce6df; border-radius: 1rem; background: white; box-shadow: 0 12px 40px #123d2e30; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.admin-chat-panel > * { flex-shrink: 0; }
+.admin-chat-header { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: 1rem; background: #eef5eb; }
+.admin-chat h2 { font-size: 1.05rem; margin: 0 0 .25rem; color: #123d2e; }
+.admin-chat small { display: block; font-size: .75rem; }
+.admin-chat-disclosure { margin: 0; padding: .65rem 1rem; font-size: .75rem; color: #52645d; border-bottom: 1px solid #e6ece8; }
+.admin-chat-messages { padding: .75rem; min-height: 7rem; max-height: 35dvh; overflow-y: auto; overscroll-behavior: contain; }
+.admin-chat-message { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 .65rem; padding: .75rem; border-radius: .75rem; background: #f0f4f1; }
+.admin-chat-message.user { background: #e2efde; margin-left: 1.5rem; }
+.admin-chat-message small { margin-top: .5rem; color: #52645d; }
+.admin-chat-examples { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0 .75rem .5rem; }
+.admin-chat-examples button { font-size: .75rem; padding: .4rem .6rem; }
+.admin-chat form { display: block; padding: .75rem 1rem 1rem; border-top: 1px solid #e6ece8; }
+.admin-chat label { font-size: .8rem; }
+.admin-chat textarea { display: block; width: 100%; margin-top: .3rem; resize: vertical; max-height: 6rem; }
+.admin-chat-actions { display: flex; gap: .5rem; }
+.admin-chat #admin-chat-status { font-size: .8rem; margin: .4rem 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .admin-chat { right: .75rem; bottom: .75rem; }
+  .admin-chat-panel { width: calc(100vw - 1.5rem); max-height: calc(100dvh - 6rem); }
+}
+@media print { .admin-chat { display: none !important; } }

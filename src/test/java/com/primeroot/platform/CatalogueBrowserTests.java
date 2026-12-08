@@ -23,6 +23,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,6 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
 	"platform.bootstrap.enabled=false", "server.servlet.session.cookie.secure=false", "platform.inventory.currency=KES",
 	"spring.datasource.url=jdbc:h2:mem:catalogue-browser-tests;MODE=PostgreSQL",
+	"platform.chat.enabled=true", "spring.ai.openai.api-key=not-a-real-azure-key",
+	"spring.ai.openai.chat.model=test-deployment",
 	"platform.whatsapp.enabled=true", "platform.whatsapp.worker-enabled=false",
 	"platform.whatsapp.app-secret=0123456789abcdef0123456789abcdef",
 	"platform.whatsapp.verify-token=test-only-verification-token-32-characters",
@@ -38,6 +42,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 	"platform.whatsapp.business-number=254700000000", "platform.whatsapp.api-version=v24.0",
 	"platform.whatsapp.encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="})
 class CatalogueBrowserTests extends OidcTestSupport {
+	private static final AdminChatTestProvider CHAT = chatProvider();
+
+	@DynamicPropertySource
+	static void chatProperties(DynamicPropertyRegistry registry) {
+		registry.add("spring.ai.openai.base-url", CHAT::baseUrl);
+	}
+
+	private static AdminChatTestProvider chatProvider() {
+		try {
+			var provider = new AdminChatTestProvider();
+			// The H2 class and its PostgreSQL subclass share this provider in the test JVM.
+			Runtime.getRuntime().addShutdownHook(new Thread(provider::close, "admin-chat-test-provider-shutdown"));
+			return provider;
+		}
+		catch (java.io.IOException exception) { throw new ExceptionInInitializerError(exception); }
+	}
+
 	@Autowired
 	private StaffService staff;
 	@Autowired private WhatsAppWorker whatsappWorker;
@@ -45,6 +66,103 @@ class CatalogueBrowserTests extends OidcTestSupport {
 	@MockitoBean private WhatsAppTransport whatsappTransport;
 
 	Path profile = Path.of("target", "browser-profiles", java.util.UUID.randomUUID().toString()).toAbsolutePath();
+
+	@Test
+	void adminChatWidgetCallsBothToolsRendersPlainTextAndHandlesErrorsOnMobile() throws Exception {
+		CHAT.reset();
+		staff.bootstrap("admin", "Browser Administrator", OidcTestProvider.ADMIN_SUBJECT);
+		try (var admin = browser(); var chrome = new Chrome()) {
+			admin.adminLogin();
+			loginChrome(chrome, OidcTestProvider.ADMIN_SUBJECT, ALL_PERMISSIONS, "Browser Administrator");
+			chrome.await("document.querySelector('#admin-chat-toggle') !== null");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat-panel').hidden").asBoolean()).isTrue();
+			chrome.evaluate("document.querySelector('#admin-chat-toggle').click(); true");
+			assertThat(chrome.evaluate("document.activeElement.id").asText()).isEqualTo("admin-chat-question");
+			chrome.evaluate("document.querySelector('[data-chat-question]').click(); true");
+			assertThat(chrome.evaluate("""
+				(() => { document.querySelector('#admin-chat-form').requestSubmit();
+				return document.querySelector('#admin-chat-form button[type=submit]').disabled; })()
+				""").asBoolean()).isTrue();
+			chrome.await("document.querySelector('#admin-chat-messages').innerText.includes('Sources: getStockOnHand')");
+			chrome.evaluate("""
+				document.querySelectorAll('[data-chat-question]')[1].click();
+				document.querySelector('#admin-chat-form').requestSubmit(); true
+				""");
+			chrome.await("document.querySelector('#admin-chat-messages').innerText.includes('Sources: getProfitSummary')");
+			CHAT.answerPrefix = "<img src=x onerror='window.chatInjected=true'> ";
+			chrome.evaluate("""
+				document.querySelector('[data-chat-question]').click();
+				document.querySelector('#admin-chat-form').requestSubmit(); true
+				""");
+			chrome.await("document.querySelector('#admin-chat-messages').innerText.includes('<img src=x')");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat-messages img') === null && !window.chatInjected").asBoolean()).isTrue();
+			for (int width : new int[] {1440, 390}) {
+				chrome.command("Emulation.setDeviceMetricsOverride", Map.of(
+					"width", width, "height", 844, "deviceScaleFactor", 1, "mobile", width < 600));
+				assertThat(chrome.evaluate("""
+					(() => { const r = document.querySelector('#admin-chat-panel').getBoundingClientRect();
+					return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()
+					""").asBoolean()).as("Chat fits viewport %s", width).isTrue();
+			}
+			for (var viewport : new int[][] {{844, 390}, {390, 320}, {640, 280}}) {
+				chrome.command("Emulation.setDeviceMetricsOverride", Map.of(
+					"width", viewport[0], "height", viewport[1], "deviceScaleFactor", 1, "mobile", false));
+				assertThat(chrome.evaluate("""
+					(() => { const panel = document.querySelector('#admin-chat-panel');
+					return panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY === 'auto'; })()
+					""").asBoolean()).as("Chat scrolls in short viewport %sx%s", viewport[0], viewport[1]).isTrue();
+				for (var selector : new String[] {"#admin-chat-question", "#admin-chat-form button[type=submit]", "#admin-chat-clear"}) {
+					assertThat(chrome.evaluate("""
+						(() => { const control = document.querySelector('%s');
+						control.scrollIntoView({block:'center'});
+						const r = control.getBoundingClientRect();
+						const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+						return r.top >= 0 && r.bottom <= innerHeight && (hit === control || control.contains(hit)); })()
+						""".formatted(selector)).asBoolean()).as("Chat control %s is reachable", selector).isTrue();
+				}
+			}
+			chrome.command("Emulation.setDeviceMetricsOverride", Map.of(
+				"width", 390, "height", 844, "deviceScaleFactor", 1, "mobile", true));
+			chrome.evaluate("""
+				document.querySelector('#admin-chat-question').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); true
+				""");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat-panel').hidden && document.activeElement.id === 'admin-chat-toggle'").asBoolean()).isTrue();
+			chrome.evaluate("document.querySelector('#admin-chat-toggle').click(); document.querySelector('#admin-chat-clear').click(); true");
+			chrome.await("document.querySelector('#admin-chat-messages').innerText.startsWith('Chat cleared.')");
+			CHAT.mode = AdminChatTestProvider.Mode.FAILURE;
+			chrome.evaluate("""
+				document.querySelector('#admin-chat-question').value = 'Current stock please';
+				document.querySelector('#admin-chat-form').requestSubmit(); true
+				""");
+			chrome.await("document.querySelector('#admin-chat-status').innerText.includes('provider is unavailable')");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat-question').value").asText()).isEqualTo("Current stock please");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat-form button[type=submit]').disabled").asBoolean()).isFalse();
+			var callsBeforeExpiry = CHAT.requests().size();
+			for (boolean revoked : new boolean[] {true, false}) {
+				if (revoked) {
+					jdbc.update("UPDATE staff_users SET security_version = security_version + 1 WHERE subject = ?",
+						OidcTestProvider.ADMIN_SUBJECT);
+				} else {
+					chrome.command("Network.clearBrowserCookies", Map.of());
+					chrome.evaluate("document.querySelector('#admin-chat-toggle').click(); true");
+				}
+				chrome.evaluate("""
+					document.querySelector('#admin-chat-question').value = 'Current stock please';
+					document.querySelector('#admin-chat-form').requestSubmit(); true
+					""");
+				chrome.await("['/home','/ui/sales'].includes(location.pathname) && document.readyState === 'complete' && document.querySelector('#admin-chat-panel')?.hidden");
+				assertThat(chrome.evaluate("document.querySelector('#admin-chat-status').textContent").asText()).isEmpty();
+			}
+			assertThat(CHAT.requests()).hasSize(callsBeforeExpiry);
+			admin.adminLogin();
+			assertThat(admin.mutate("POST", "/api/users", Map.of("username", "chat.reader", "fullName", "Chat Reader",
+				"subject", "chat-reader", "allBranches", true, "branchIds", java.util.List.of())).statusCode()).isEqualTo(201);
+			loginChrome(chrome, "chat-reader", java.util.List.of("STOCK_VIEW", "PROFIT_VIEW"), "Chat Reader");
+			assertThat(chrome.evaluate("document.querySelector('#admin-chat') === null && document.querySelector('script[src$=\"admin-chat.js\"]') === null").asBoolean()).isTrue();
+		} finally {
+			CHAT.reset();
+		}
+	}
 
 	@Test
 	void producePickerUsesMatchingArtworkAndRetainsGenericFallback() throws Exception {
@@ -749,7 +867,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 			f.elements.paymentMethod.value = 'BANK'; f.elements.paymentMethod.dispatchEvent(new Event('change'));
 			f.elements.paymentReference.value = 'UI-EXPENSE-001'; f.requestSubmit(); return true; })()
 			""".formatted(branchId, paidDate));
-		chrome.await("document.querySelector('table').innerText.includes('UI fuel expense') && document.readyState === 'complete'");
+		chrome.await("document.readyState === 'complete' && document.querySelector('table')?.innerText.includes('UI fuel expense')");
 		chrome.ready();
 		assertThat(chrome.evaluate("document.querySelector('table').innerText").asText()).contains("12.34", "UI-EXPENSE-001");
 		assertThat(chrome.evaluate("new URLSearchParams(location.search).get('start')").asText()).isEqualTo(paidDate);

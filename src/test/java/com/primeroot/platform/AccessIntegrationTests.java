@@ -56,6 +56,17 @@ class AccessIntegrationTests extends OidcTestSupport {
 	}
 
 	@Test
+	void adminChatRemainsDisabledUntilExplicitlyConfigured() throws Exception {
+		try (var admin = browser()) {
+			admin.adminLogin();
+			assertThat(admin.get("/home").body()).doesNotContain("id=\"admin-chat\"", "/assets/admin-chat.js");
+			var response = admin.mutate("POST", "/api/admin/chat", Map.of("message", "Current stock?"));
+			assertThat(response.statusCode()).isEqualTo(404);
+			assertThat(response.body()).contains("Admin chat is not enabled");
+		}
+	}
+
+	@Test
 	void whatsappRemainsDisabledUntilExplicitlyConfigured() throws Exception {
 		try (var admin = browser()) {
 			admin.adminLogin();

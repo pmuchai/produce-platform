@@ -11,6 +11,7 @@ import com.primeroot.platform.access.Permission;
 import com.primeroot.platform.access.StaffService;
 import com.primeroot.platform.audit.AuditService;
 import com.primeroot.platform.catalogue.CatalogueService;
+import com.primeroot.platform.chat.AdminChatAccess;
 import com.primeroot.platform.inventory.InventoryService;
 import com.primeroot.platform.inventory.TransferService;
 import com.primeroot.platform.inventory.StockTransfer;
@@ -42,12 +43,14 @@ public class WorkspaceController {
 	private final NetProfitService netProfit;
 	private final ObjectProvider<WhatsAppLinkService> whatsapp;
 	private final String businessCurrency;
+	private final boolean adminChatEnabled;
 
 	public WorkspaceController(StaffService staff, BranchService branches, CatalogueService catalogue,
 			AuditService audit, InventoryService inventory, SalesService sales, SalesReportService salesReports,
 			TransferService transfers, ExpenseService expenses, NetProfitService netProfit,
 			ObjectProvider<WhatsAppLinkService> whatsapp,
-			@org.springframework.beans.factory.annotation.Value("${platform.inventory.currency}") String businessCurrency) {
+			@org.springframework.beans.factory.annotation.Value("${platform.inventory.currency}") String businessCurrency,
+			@org.springframework.beans.factory.annotation.Value("${platform.chat.enabled:false}") boolean adminChatEnabled) {
 		this.staff = staff;
 		this.branches = branches;
 		this.catalogue = catalogue;
@@ -60,12 +63,14 @@ public class WorkspaceController {
 		this.netProfit = netProfit;
 		this.whatsapp = whatsapp;
 		this.businessCurrency = java.util.Currency.getInstance(businessCurrency.toUpperCase(java.util.Locale.ROOT)).getCurrencyCode();
+		this.adminChatEnabled = adminChatEnabled;
 	}
 
 	private void workspace(Model model, String page) {
 		var current = staff.me();
 		var permissions = current.permissions();
 		boolean global = current.staff().allBranches();
+		model.addAttribute("canAdminChat", adminChatEnabled && AdminChatAccess.allowed(global, permissions));
 		model.addAttribute("current", current);
 		model.addAttribute("page", page);
 		model.addAttribute("navGroup", switch (page) {
