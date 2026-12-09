@@ -3,7 +3,9 @@ package com.primeroot.platform.security;
 import java.time.Duration;
 
 import com.primeroot.platform.access.StaffUserRepository;
+import com.primeroot.platform.whatsapp.WhatsAppOfflineAccess;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,6 +25,8 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequest
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
@@ -44,25 +48,37 @@ public class SecurityConfiguration {
 	SecurityFilterChain securityFilterChain(HttpSecurity http, StaffUserRepository staff,
 			SecurityErrorWriter errors, ClientRegistrationRepository registrations,
 			OAuth2UserService<OidcUserRequest, OidcUser> staffOidcUserService,
+			ObjectProvider<WhatsAppOfflineAccess> whatsapp,
 			@Value("${platform.security.maximum-authentication-age:PT5M}") Duration maximumAge) throws Exception {
 		var defaultResolver = new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
 		defaultResolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
 		var signInResolver = new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
 		signInResolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce()
 			.andThen(builder -> builder.additionalParameters(parameters -> parameters.put("prompt", "login"))));
+		var offlineResolver = new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
+		offlineResolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce()
+			.andThen(builder -> builder.additionalParameters(parameters -> parameters.put("prompt", "login consent"))));
 		var resolver = new OAuth2AuthorizationRequestResolver() {
-			private OAuth2AuthorizationRequestResolver delegate(HttpServletRequest request) {
+			private OAuth2AuthorizationRequestResolver delegate(HttpServletRequest request, String registrationId) {
+				if (WhatsAppOfflineAccess.REGISTRATION_ID.equals(registrationId)) {
+					var offline = whatsapp.getIfAvailable();
+					if (offline == null || !offline.pending(request)) {
+						throw new OAuth2AuthenticationException(new OAuth2Error("access_denied"));
+					}
+					return offlineResolver;
+				}
 				return "login".equals(request.getParameter("prompt")) ? signInResolver : defaultResolver;
 			}
 
 			@Override
 			public OAuth2AuthorizationRequest resolve(HttpServletRequest request) {
-				return delegate(request).resolve(request);
+				var offline = ("/oauth2/authorization/" + WhatsAppOfflineAccess.REGISTRATION_ID).equals(request.getServletPath());
+				return delegate(request, offline ? WhatsAppOfflineAccess.REGISTRATION_ID : null).resolve(request);
 			}
 
 			@Override
 			public OAuth2AuthorizationRequest resolve(HttpServletRequest request, String registrationId) {
-				return delegate(request).resolve(request, registrationId);
+				return delegate(request, registrationId).resolve(request, registrationId);
 			}
 		};
 		var logout = new OidcClientInitiatedLogoutSuccessHandler(registrations);
@@ -76,7 +92,8 @@ public class SecurityConfiguration {
 				.requestMatchers(HttpMethod.GET, "/", "/login", "/access-pending", "/actuator/health", "/api/auth/csrf",
 					"/assets/app.css", "/assets/app.js", "/assets/dashboard.js", "/assets/admin-chat.js", "/assets/admin-chat.css", "/assets/icons.svg", "/assets/prime-root-mark.svg",
 					"/assets/produce-distribution.svg").permitAll()
-				.requestMatchers("/oauth2/authorization/keycloak", "/login/oauth2/code/keycloak").permitAll()
+				.requestMatchers("/oauth2/authorization/keycloak", "/login/oauth2/code/keycloak",
+					"/oauth2/authorization/keycloak-whatsapp", "/login/oauth2/code/keycloak-whatsapp").permitAll()
 				.requestMatchers("/home", "/ui/**", "/api/**").authenticated()
 				.anyRequest().denyAll())
 			.requestCache(cache -> cache.disable())
@@ -85,8 +102,22 @@ public class SecurityConfiguration {
 				.loginPage("/login")
 				.authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(resolver))
 				.userInfoEndpoint(endpoint -> endpoint.oidcUserService(staffOidcUserService))
-				.successHandler((request, response, authentication) ->
-					response.sendRedirect(request.getContextPath() + "/home"))
+				.successHandler((request, response, authentication) -> {
+					if (authentication instanceof OAuth2AuthenticationToken token
+							&& WhatsAppOfflineAccess.REGISTRATION_ID.equals(token.getAuthorizedClientRegistrationId())) {
+						var offline = whatsapp.getIfAvailable();
+						if (offline == null || !offline.complete(request, authentication)) {
+							SecurityContextHolder.clearContext();
+							var session = request.getSession(false);
+							if (session != null) session.invalidate();
+							errors.write(request, response, HttpStatus.FORBIDDEN,
+								"Offline WhatsApp authorization was not granted for the same staff account");
+							return;
+						}
+						response.sendRedirect(request.getContextPath() + "/ui/whatsapp");
+					}
+					else response.sendRedirect(request.getContextPath() + "/home");
+				})
 				.failureHandler((request, response, exception) -> {
 					if (exception instanceof OAuth2AuthenticationException oauth
 							&& "staff_approval_pending".equals(oauth.getError().getErrorCode())) {

@@ -22,6 +22,8 @@ import com.primeroot.platform.finance.Expense;
 import com.primeroot.platform.finance.ExpenseService;
 import com.primeroot.platform.finance.NetProfitService;
 import com.primeroot.platform.whatsapp.WhatsAppLinkService;
+import com.primeroot.platform.whatsapp.WhatsAppOfflineAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.stereotype.Controller;
@@ -42,13 +44,14 @@ public class WorkspaceController {
 	private final ExpenseService expenses;
 	private final NetProfitService netProfit;
 	private final ObjectProvider<WhatsAppLinkService> whatsapp;
+	private final ObjectProvider<WhatsAppOfflineAccess> whatsappOffline;
 	private final String businessCurrency;
 	private final boolean adminChatEnabled;
 
 	public WorkspaceController(StaffService staff, BranchService branches, CatalogueService catalogue,
 			AuditService audit, InventoryService inventory, SalesService sales, SalesReportService salesReports,
 			TransferService transfers, ExpenseService expenses, NetProfitService netProfit,
-			ObjectProvider<WhatsAppLinkService> whatsapp,
+			ObjectProvider<WhatsAppLinkService> whatsapp, ObjectProvider<WhatsAppOfflineAccess> whatsappOffline,
 			@org.springframework.beans.factory.annotation.Value("${platform.inventory.currency}") String businessCurrency,
 			@org.springframework.beans.factory.annotation.Value("${platform.chat.enabled:false}") boolean adminChatEnabled) {
 		this.staff = staff;
@@ -62,6 +65,7 @@ public class WorkspaceController {
 		this.expenses = expenses;
 		this.netProfit = netProfit;
 		this.whatsapp = whatsapp;
+		this.whatsappOffline = whatsappOffline;
 		this.businessCurrency = java.util.Currency.getInstance(businessCurrency.toUpperCase(java.util.Locale.ROOT)).getCurrencyCode();
 		this.adminChatEnabled = adminChatEnabled;
 	}
@@ -95,7 +99,8 @@ public class WorkspaceController {
 		model.addAttribute("adjustStock", permissions.contains(Permission.STOCK_ADJUST));
 		model.addAttribute("spoilStock", permissions.contains(Permission.STOCK_SPOILAGE));
 		model.addAttribute("canSales", permissions.contains(Permission.SALE_CREATE) || permissions.contains(Permission.SALES_VIEW));
-		model.addAttribute("canWhatsApp", whatsapp.getIfAvailable() != null);
+		model.addAttribute("canWhatsAppReporting", AdminChatAccess.allowed(global, permissions));
+		model.addAttribute("canWhatsApp", whatsapp.getIfAvailable() != null && AdminChatAccess.allowed(global, permissions));
 		model.addAttribute("createSale", staff.canCreateSale());
 		model.addAttribute("editSale", permissions.contains(Permission.SALE_EDIT));
 		model.addAttribute("voidSale", permissions.contains(Permission.SALE_VOID));
@@ -110,12 +115,13 @@ public class WorkspaceController {
 	}
 
 	@GetMapping("/ui/whatsapp")
-	public String whatsapp(Model model) {
+	public String whatsapp(Model model, HttpServletRequest request) {
 		var links = whatsapp.getIfAvailable();
 		if (links == null) throw new org.springframework.web.server.ResponseStatusException(
 			org.springframework.http.HttpStatus.NOT_FOUND, "WhatsApp integration is not enabled");
 		workspace(model, "whatsapp");
 		model.addAttribute("whatsapp", links.status());
+		model.addAttribute("whatsappOfflineReady", whatsappOffline.getObject().ready(request));
 		return "whatsapp";
 	}
 

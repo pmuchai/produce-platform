@@ -45,11 +45,13 @@ abstract class OidcTestSupport {
 	}
 
 	final class Browser implements AutoCloseable {
+		String subject;
 		final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
 		final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies)
 			.connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
 
 		HttpResponse<String> login(String subject, Object roles, OidcTestProvider.Fault fault) throws Exception {
+			this.subject = subject;
 			PROVIDER.identity(subject, roles, fault);
 			var start = get("/oauth2/authorization/keycloak");
 			assertThat(start.statusCode()).isEqualTo(302);

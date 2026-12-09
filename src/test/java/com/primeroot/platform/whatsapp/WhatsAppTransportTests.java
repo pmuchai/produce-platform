@@ -50,6 +50,21 @@ class WhatsAppTransportTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
+	void oversizedModelRepliesRequestNarrowingWithoutSendingPartialFigures() throws Exception {
+		var client = mock(HttpClient.class);
+		HttpResponse<Void> response = mock(HttpResponse.class);
+		when(response.statusCode()).thenReturn(200);
+		when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+		new WhatsAppTransport(properties, json, client).send("254711111111", "Sensitive report figure ".repeat(200));
+		var capture = ArgumentCaptor.forClass(HttpRequest.class);
+		verify(client).send(capture.capture(), any(HttpResponse.BodyHandler.class));
+		assertThat(json.readTree(body(capture.getValue())).path("text").path("body").asText())
+			.contains("Narrow your question", "full report").doesNotContain("Sensitive report figure", "sales report")
+			.hasSizeLessThanOrEqualTo(4096);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
 	void rateLimitsMayRetryButAmbiguousSendsCannotBeAutomaticallyRepeated() throws Exception {
 		var client = mock(HttpClient.class);
 		HttpResponse<Void> response = mock(HttpResponse.class);

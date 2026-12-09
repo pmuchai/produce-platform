@@ -72,7 +72,7 @@ class AdminChatIntegrationTests extends OidcTestSupport {
 			assertThat(request.has("temperature")).isFalse();
 			assertThat(StreamSupport.stream(request.get("tools").spliterator(), false)
 				.map(tool -> tool.get("function").get("name").asText()).toList())
-				.containsExactlyInAnyOrder("getStockOnHand", "getProfitSummary");
+				.containsExactlyInAnyOrder("getStockOnHand", "getProfitSummary", "getSalesSummary");
 			var stock = lastToolResult();
 			assertThat(stock.get("data").get("asOfDateUtc").asText()).isEqualTo(today.toString());
 			assertThat(stock.get("data").get("rows").get(0).get("productCode").asText()).isEqualTo("TOMATO_KG");
@@ -241,6 +241,28 @@ class AdminChatIntegrationTests extends OidcTestSupport {
 			assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Stock?")).statusCode()).isEqualTo(502);
 			CHAT.reset();
 			assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Stock?")).statusCode()).isEqualTo(200);
+		}
+	}
+
+	@Test
+	void sharedSalesToolUsesTypedDatesAndKeepsInvalidFiltersInsteadOfDroppingThem() throws Exception {
+		try (var admin = browser()) {
+			admin.adminLogin();
+			CHAT.tool = "getSalesSummary";
+			var response = admin.mutate("POST", "/api/admin/chat", Map.of("message", "What did we sell yesterday?"));
+			assertThat(response.statusCode()).isEqualTo(200);
+			assertThat(admin.body(response).get("toolsUsed").toString()).isEqualTo("[\"getSalesSummary\"]");
+			var data = lastToolResult().get("data");
+			assertThat(data.get("startDate").asText()).isEqualTo(today.minusDays(1).toString());
+			assertThat(data.get("endDate").asText()).isEqualTo(today.minusDays(1).toString());
+			assertThat(data.get("totals").isEmpty()).isTrue();
+			for (var arguments : List.of("{\"startDate\":\"invalid\",\"endDate\":\"2025-01-01\"}",
+					"{\"startDate\":\"2025-01-01\"}", "{\"branchCode\":\"not-a-branch\"}")) {
+				CHAT.arguments = arguments;
+				assertThat(admin.mutate("POST", "/api/admin/chat", Map.of("message", "Sales summary")).statusCode()).isEqualTo(200);
+				assertThat(lastToolResult().get("status").asText()).isEqualTo("clarification_required");
+				assertThat(lastToolResult().get("data").isNull()).isTrue();
+			}
 		}
 	}
 

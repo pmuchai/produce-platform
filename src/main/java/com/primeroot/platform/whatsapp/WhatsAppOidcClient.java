@@ -15,11 +15,9 @@ import java.util.stream.Collectors;
 
 import com.primeroot.platform.access.Permission;
 import com.primeroot.platform.access.StaffUser;
-import com.primeroot.platform.security.ConditionalAuthorizedClientService;
 import com.primeroot.platform.security.StaffPrincipal;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.oidc.authentication.OidcIdTokenDecoderFactory;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
@@ -34,16 +32,13 @@ import tools.jackson.databind.json.JsonMapper;
 @ConditionalOnProperty(name = "platform.whatsapp.enabled", havingValue = "true")
 public class WhatsAppOidcClient {
 	private final ClientRegistrationRepository registrations;
-	private final ConditionalAuthorizedClientService authorizedClients;
 	private final JsonMapper json;
 	private final JwtDecoder decoder;
 	private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
 		.followRedirects(HttpClient.Redirect.NEVER).build();
 
-	public WhatsAppOidcClient(ClientRegistrationRepository registrations, ConditionalAuthorizedClientService authorizedClients,
-			JsonMapper json) {
+	public WhatsAppOidcClient(ClientRegistrationRepository registrations, JsonMapper json) {
 		this.registrations = registrations;
-		this.authorizedClients = authorizedClients;
 		this.json = json;
 		this.decoder = new OidcIdTokenDecoderFactory().createDecoder(registrations.findByRegistrationId("keycloak"));
 	}
@@ -91,8 +86,6 @@ public class WhatsAppOidcClient {
 			var rotated = body.path("refresh_token").asText(refreshToken);
 			if (rotated.isBlank() || rotated.length() > 12_000) throw denied();
 			var principal = new StaffPrincipal(staff, identity, permissions);
-			authorizedClients.saveRefreshTokenIfCurrent("keycloak",
-				new OAuth2AuthenticationToken(principal, principal.getAuthorities(), "keycloak"), refreshToken, rotated);
 			return new Grant(principal, rotated);
 		}
 		catch (java.io.IOException exception) {

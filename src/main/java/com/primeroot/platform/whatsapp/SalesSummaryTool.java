@@ -34,6 +34,13 @@ public class SalesSummaryTool {
 			boolean ownSalesOnly, List<Total> totals) {}
 
 	public Summary execute(LocalDate start, LocalDate end, UUID branchId) {
+		var summary = query(start, end, branchId);
+		var user = access.currentUser();
+		audit.save(new AuditEvent(user.getId(), "SALES_SUMMARY_QUERIED", "USER", user.getId()));
+		return summary;
+	}
+
+	public Summary query(LocalDate start, LocalDate end, UUID branchId) {
 		if (start == null && end == null) start = end = LocalDate.now(ZoneOffset.UTC);
 		var period = DashboardPeriod.resolve(start, end);
 		var report = reports.report(SalesReports.Kind.DAILY, branchId, period, 0);
@@ -41,8 +48,6 @@ public class SalesSummaryTool {
 		var scope = visible.size() == 1 ? visible.getFirst().name() : "All authorized branches";
 		var totals = report.totals().stream().map(total ->
 			new Total(total.currency(), total.receipts(), total.voids(), total.revenue())).toList();
-		var user = access.currentUser();
-		audit.save(new AuditEvent(user.getId(), "SALES_SUMMARY_QUERIED", "USER", user.getId()));
 		return new Summary(start, end, "UTC", scope, report.ownSalesOnly(), totals);
 	}
 

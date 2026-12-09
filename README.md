@@ -15,7 +15,7 @@ currency-separated net-profit reporting after expenses and stock losses.
 ## Azure admin chat (opt-in V1)
 
 The **Ask Prime Root** widget uses Spring AI and an Azure OpenAI-compatible
-chat deployment with tool calling. Java executes exactly two read-only tools
+chat deployment with tool calling. Java exposes three read-only reporting tools
 inside the existing authenticated application; Azure does not connect to your
 laptop, database or Keycloak. No local model, vector database, MCP server,
 public tunnel or new database migration is needed.
@@ -24,6 +24,7 @@ public tunnel or new database migration is needed.
 | --- | --- | --- |
 | `getStockOnHand(productSearch, branchCode)` | Existing inventory snapshot | Current physical stock, optional product name/code and exact branch code/name; quantities stay separate by product/branch/base unit |
 | `getProfitSummary(startDate, endDate, branchCode)` | Existing net-profit report totals, not its paginated rows | Revenue, COGS, gross profit, expenses, stock losses and net profit, separated by currency |
+| `getSalesSummary(startDate, endDate, branchCode)` | Existing sales-report totals, not its paginated rows | Net sales, sale/refund counts and separate currencies; defaults to today UTC; also requires sales viewing or selling permission |
 
 Profit dates are inclusive ISO dates in UTC, up to 366 days and never in the
 future. Omit both for month-to-date through today. Unknown costs leave profit
@@ -182,13 +183,19 @@ Run the isolated, synthetic-credential Windows tests with:
 Invoke-Pester .\ops\windows\*.Tests.ps1
 ```
 
-## WhatsApp sales reporting (opt-in V1)
+## WhatsApp admin AI reporting (opt-in V1)
 
-The optional WhatsApp Cloud API adapter supports verified staff linking and one
-typed, read-only `get_sales_summary` tool. It reuses `SalesReportService`; it
-does not execute arbitrary SQL, use an LLM, or permit business mutations.
-The tool is invoked in-process by the messaging worker and is also available
-to signed-in staff at `GET /api/whatsapp/sales-summary?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&branchId=UUID`.
+The optional WhatsApp Cloud API adapter supports verified admin linking and
+uses the **same `AdminChatService`, Azure LLM, tool catalogue and business
+services as web chat**. Natural questions such as "Stock at hand" and
+"Stock on hand" reach the model; there is no fixed reporting-phrase allowlist.
+The only local commands are phone-link verification and help. The model
+selects bounded, read-only stock, sales or profit tools; it cannot execute
+arbitrary SQL or business mutations.
+
+The existing typed sales summary remains independently available to signed-in
+staff with its original sales permissions at
+`GET /api/whatsapp/sales-summary?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&branchId=UUID`.
 Dates and branch are optional; both omitted dates mean today UTC. Supplied
 dates must satisfy the existing inclusive, maximum-366-day reporting policy.
 This V1 does **not** expose a remote MCP protocol endpoint or MCP OAuth
@@ -199,6 +206,11 @@ discovery; an MCP transport can wrap this same tool in a later integration.
 WhatsApp is disabled by default. Create a Meta app with the WhatsApp use case,
 start with its test phone number/allowed recipients, and set these environment
 variables on the application process (or equivalent Spring properties):
+
+Enable `platform.chat.enabled` (`PRIMEROOT_CHAT_ENABLED`) and configure the
+same Azure endpoint, deployment and key described above. No second LLM or
+separate assistant credentials are needed. If chat is disabled, linked
+admins receive a configuration notice instead of a silent failure.
 
 | Environment variable | Value |
 | --- | --- |
@@ -226,49 +238,96 @@ callbacks require a valid `X-Hub-Signature-256` HMAC over the exact raw body.
 Only messages addressed to the configured phone number ID are accepted.
 Never expose PostgreSQL or a development Keycloak admin console publicly.
 
-Keycloak's existing confidential `keycloak` registration must issue refresh
-tokens and include `app_roles` in **refreshed ID tokens**, just as it does for
-login. Client-secret basic/post authentication is supported. Access-token
+Keycloak's existing confidential client must issue refresh tokens and include
+`app_roles` in **refreshed ID tokens**, just as it does for login.
+The normal `keycloak` browser registration still requests only `openid,profile`.
+A separate `keycloak-whatsapp` application registration requests
+`openid,profile,offline_access`, sharing the same confidential Keycloak client
+and issuer. Client-secret basic/post authentication is supported. Access-token
 role mapping is not required: the worker refreshes the linked user's grant
 and validates the signed ID token's issuer, subject, client audience,
 expiration, nonce when present, and permission claim on every report.
 No ADMIN bot identity or permanent copied permission list is used.
 Keycloak refresh-token rotation is supported and updated grants are persisted
-before querying reports. Keycloak session expiry/revocation or unavailable
-refresh grants requires a fresh browser login and renewed linking; offline
-access is not requested. WhatsApp queries can keep an ordinary refreshable
-Keycloak session active, independently of the browser's short authentication age.
+before querying reports. WhatsApp uses its own encrypted offline grant, not
+the browser's refresh token. Website logout does not disconnect a confirmed
+offline link; staff can query from the field while signed out of the website.
+Explicit offline-grant revocation, offline-session expiry, or staff security
+changes require renewed linking.
+
+Before deploying this flow, configure the existing Keycloak client:
+
+1. In **Clients > your application client > Client scopes**, ensure the
+   built-in `offline_access` scope is assigned as **Optional**, not Default.
+2. Ensure participating users have the realm-level `offline_access` role
+   (including through the realm's default roles), and the client's effective
+   role scope permits that role. Do not grant unrelated administration roles.
+3. Keep the existing browser callback and add the exact WhatsApp callback to
+   **Valid redirect URIs**. For this loopback installation they are
+   `http://127.0.0.1:8080/login/oauth2/code/keycloak` and
+   `http://127.0.0.1:8080/login/oauth2/code/keycloak-whatsapp`.
+   Use the application's actual HTTPS origin for hosted deployments; do not
+   use wildcard origins or expose the development identity server.
+4. Review **Realm settings > Sessions > Offline session settings** and any
+   client-level offline-session overrides. Offline Session Idle defaults to
+   30 days: a refresh/report must occur within that interval. Offline Session
+   Max also applies when its limited setting is enabled. Choose deliberate
+   idle/max limits rather than extending normal browser sessions indefinitely.
+
+The explicit authorization step requires a CSRF-protected, approved staff
+session and repeats Keycloak login/consent. Its result is bound to the same
+staff identity and browser linking session, expires after ten minutes if not
+confirmed, and cannot itself link a phone. Pending credentials remain only in
+that server-side session until confirmation; the worker never copies its
+rotated grant into ordinary browser authorized clients.
+Existing session-dependent links must be renewed once after this upgrade.
+See [Keycloak offline access](https://www.keycloak.org/docs/latest/server_admin/index.html#_offline-access).
 
 ### Staff workflow
 
-1. Sign into Prime Root as approved staff and open **WhatsApp > Link reporting account**.
-2. Request a link code, then send the displayed `LINK ...` message to the bot
+1. Sign into Prime Root as an approved admin with business-wide scope and
+   `USER_MANAGE`, `STOCK_VIEW`, `PROFIT_VIEW`, then open **WhatsApp > Link reporting account**.
+2. Select **Authorize offline WhatsApp access**, sign in to Keycloak as the
+   same staff account and grant offline access. Then request a link code and
+   send the displayed `LINK ...` message to the bot
    from your own WhatsApp account. Codes expire after ten minutes, are stored
    only as hashes, and can verify a sender only once.
 3. Refresh the page, check the full verified number, and confirm it in the
    authenticated, CSRF-protected browser. A WhatsApp message alone does not
    enable reporting. A number already linked to another staff member cannot
    be claimed without unlinking first.
-4. Send `What is the total amount sold today?`, `sales today`,
-   `sales yesterday`, or `sales this week` (Monday through the message date).
+4. Ask naturally, for example `Stock at hand`, `Current onion stock in MAIN`,
+   `What is the total amount sold today?`, `Sales yesterday`, `Sales this week`,
+   or `Profit this month`. Include desired product, branch and dates in each
+   question. WhatsApp requests are independent and do not read or persist
+   browser chat history.
 5. Use **Unlink / cancel** to revoke the link or abandon a pending challenge.
-   To renew expired access, sign out and sign in again before requesting a
-   new code. Confirming a new link replaces the old number and grant.
+   To renew expired or revoked access, authorize offline access again before
+   requesting a new code. Confirming a new link replaces the old number and grant.
+   Unlinking deletes the locally stored grant and immediately blocks future
+   reports. An administrator/user can additionally revoke offline access in
+   Keycloak's offline-session/consent controls.
 
-Only `SALES_VIEW` grants branch-wide sales totals; `SALE_CREATE` alone
-returns explicitly labelled **your sales only**. Local approval, active
-status, security version and branch scope are checked each time. Disabling
-a branch removes it from branch-scoped reporting. Staff security changes
-invalidate the existing link until renewed. Old queued requests cannot
-inherit a newly created link, even when its telephone number is unchanged.
+Both bots enforce the same granular global-admin access gate, not a composite
+`ADMIN` role name. Permissions are refreshed and local approval, active
+status, security version and business-wide scope are checked for every
+WhatsApp reporting question, before calling the LLM. Sales tools retain their
+additional sales-permission checks. Previously linked non-admin staff can
+unlink, but cannot create/confirm links or query the assistant. Existing
+valid admin offline links remain usable without renewed consent.
+Old queued requests cannot inherit a newly created link, even when its
+telephone number is unchanged.
 
-Replies include UTC dates/scope, currency-separated **net sales**, sales
-counts and refund counts. Amounts come from complete filtered report totals,
-not a displayed page or model arithmetic. Backdated sales use their selected
-business date; refunds use their actual posting date. Revenue is not profit.
-No customer detail, staff-level breakdown, cost or profit data is returned.
-No sales/refunds means an explicit empty result, not an invented currency
-or a combined cross-currency zero.
+Shared tools keep products/branches/base units and currencies distinct,
+preserve unknown costs, use UTC business dates, and fetch fresh report data
+for every business query. Relative WhatsApp dates use the message's UTC
+reference date, including recovered legacy queued reports. Stock is current physical stock, not a delivery
+promise; net sales are not profit. Profit data is available only through the
+permission-checked profit tool. Questions and selected report results go to
+the configured Azure endpoint, as in web chat; generated answers should be
+checked against authoritative reports. Large results ask for narrower
+filters; replies exceeding WhatsApp's limit receive a narrowing notice,
+not silently truncated financial figures.
 
 ### Delivery and operational limits
 
@@ -276,10 +335,15 @@ Callbacks are bounded to 128 KiB and 100 messages, durably deduplicated by
 Meta message ID, and acknowledged before network/report processing.
 The database-backed worker claims jobs with renewable-by-recovery leases;
 each sender is limited to ten queued messages per rolling minute.
-Only recognized command identifiers and link-code hashes are stored, not
-raw chat text or financial replies. Message records expire after 30 days.
-Link requests, verification, confirmation, unlinking and sales queries are
-audited without token values.
+Questions are limited to 1,000 characters, AES-GCM encrypted in the queue
+with the message ID and sender bound as authenticated data, and removed
+when processing reaches a terminal status. Rate-limited dropped messages
+retain no question. Pending retries retain only encrypted questions.
+Neither plaintext questions nor financial replies are stored. Message
+metadata expires after 30 days. Migration V19 adds the encrypted question
+column without changing existing offline grants or queued legacy jobs.
+Link requests, verification, confirmation, unlinking and successful tool-based
+report queries (`WHATSAPP_REPORT_QUERIED`) are audited without token values.
 
 Outbound calls have connection/request timeouts. Identity-service transient
 failures and explicit Meta 429 responses retry at most three attempts with
@@ -292,8 +356,10 @@ that the handset received it. Inspect `whatsapp_messages.status` for
 
 No reply is sent for messages already outside Meta's 24-hour service window.
 This version sends only prompt-triggered, free-form replies, not scheduled
-updates or templates. Unknown prompts receive fixed help, not AI-generated
-answers. Number control is verified during linking; unlink promptly if a
+updates or templates. Empty, oversized, non-text and explicit help messages
+receive local guidance; other questions use the shared assistant. Provider
+failures receive a safe retry/narrowing message, not a relinking instruction.
+Number control is verified during linking; unlink promptly if a
 phone is lost, shared or reassigned. Reports necessarily travel through Meta
 and WhatsApp, so obtain appropriate staff consent and follow your business
 data-handling policy.

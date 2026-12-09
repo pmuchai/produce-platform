@@ -77,7 +77,8 @@ public class WhatsAppWebhookController {
 						var text = "text".equals(message.path("type").asText()) ? message.path("text").path("body").asText("") : "";
 						String command = command(text);
 						String hash = "LINK".equals(command) ? WhatsAppCrypto.hash(text.trim().substring(5)) : null;
-						messages.add(new WhatsAppStore.Message(id, sender, command, hash, sentAt, 0, null, null));
+						var question = "CHAT".equals(command) ? crypto.encryptQuestion(id, sender, text.strip()) : null;
+						messages.add(new WhatsAppStore.Message(id, sender, command, hash, sentAt, 0, null, null, question));
 					}
 				}
 			}
@@ -90,17 +91,11 @@ public class WhatsAppWebhookController {
 	}
 
 	private static String command(String text) {
-		if (text.length() > 512) return "HELP";
+		if (text.length() > 1000) return "HELP";
 		var trimmed = text.trim();
 		if (trimmed.matches("(?i)LINK [A-Za-z0-9_-]{43}")) return "LINK";
 		var normalized = trimmed.toLowerCase(Locale.ROOT).replaceAll("[?!.]+$", "").replaceAll("\\s+", " ");
-		return switch (normalized) {
-			case "sales today", "today's sales", "total amount sold today",
-				"what is the total amount sold today", "what's the total amount sold today",
-				"how much did we sell today" -> "TODAY";
-			case "sales yesterday" -> "YESTERDAY";
-			case "sales this week" -> "WEEK";
-			default -> "HELP";
-		};
+		if (normalized.isBlank() || normalized.equals("help") || normalized.equals("link") || normalized.startsWith("link ")) return "HELP";
+		return "CHAT";
 	}
 }
