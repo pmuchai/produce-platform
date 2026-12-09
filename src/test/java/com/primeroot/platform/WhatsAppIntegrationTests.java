@@ -35,6 +35,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -78,6 +79,7 @@ class WhatsAppIntegrationTests extends OidcTestSupport {
 	@Autowired private WhatsAppWorker worker;
 	@Autowired private WhatsAppCrypto crypto;
 	@MockitoSpyBean private WhatsAppAuthorization authorization;
+	@MockitoSpyBean private OAuth2AuthorizedClientRepository clientRepository;
 	@MockitoBean private WhatsAppTransport transport;
 	private final List<String> replies = new CopyOnWriteArrayList<>();
 	private String branch;
@@ -193,6 +195,57 @@ class WhatsAppIntegrationTests extends OidcTestSupport {
 			message("offline-after-rotation", "254711111121", "sales yesterday");
 			assertThat(replies.getLast()).contains("sales summary");
 			assertThat(jdbc.queryForObject("SELECT reauthentication_required FROM whatsapp_links", Boolean.class)).isFalse();
+		}
+	}
+
+	@Test
+	void overlappingOfflineCallbacksKeepEachSessionsGrant() throws Exception {
+		try (var first = browser(); var second = browser(); var pool = Executors.newSingleThreadExecutor()) {
+			first.adminLogin();
+			second.adminLogin();
+			var firstStart = first.mutate("POST", "/api/whatsapp/link/offline-access", null);
+			var secondStart = second.mutate("POST", "/api/whatsapp/link/offline-access", null);
+			var firstRedirect = first.get(firstStart.headers().firstValue("Location").orElseThrow());
+			var secondRedirect = second.get(secondStart.headers().firstValue("Location").orElseThrow());
+			var firstAuthorization = first.send("GET", URI.create(firstRedirect.headers().firstValue("Location").orElseThrow()), null, null);
+			var secondAuthorization = second.send("GET", URI.create(secondRedirect.headers().firstValue("Location").orElseThrow()), null, null);
+			var firstSaved = new CountDownLatch(1);
+			var resumeFirst = new CountDownLatch(1);
+			var saves = new java.util.concurrent.atomic.AtomicInteger();
+			doAnswer(invocation -> {
+				invocation.callRealMethod();
+				OAuth2AuthorizedClient client = invocation.getArgument(0);
+				if ("keycloak-whatsapp".equals(client.getClientRegistration().getRegistrationId())
+						&& saves.getAndIncrement() == 0) {
+					firstSaved.countDown();
+					if (!resumeFirst.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Callback timed out");
+				}
+				return null;
+			}).when(clientRepository).saveAuthorizedClient(any(), any(), any(), any());
+			try {
+				var firstCallback = pool.submit(() -> first.send("GET",
+					URI.create(firstAuthorization.headers().firstValue("Location").orElseThrow()), null, null));
+				assertThat(firstSaved.await(10, TimeUnit.SECONDS)).isTrue();
+				var secondCallback = second.send("GET",
+					URI.create(secondAuthorization.headers().firstValue("Location").orElseThrow()), null, null);
+				assertThat(secondCallback.statusCode()).withFailMessage(secondCallback.body()).isEqualTo(302);
+				resumeFirst.countDown();
+				assertThat(firstCallback.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(302);
+			}
+			finally {
+				resumeFirst.countDown();
+				reset(clientRepository);
+			}
+
+			for (var user : List.of(first, second)) {
+				assertThat(user.get("/ui/whatsapp").body()).contains("Offline access authorized for this linking session");
+				var challenge = user.body(user.mutate("POST", "/api/whatsapp/link/challenges", null));
+				message("overlap-" + UUID.randomUUID(), "254711111110", "LINK " + challenge.get("code").asText());
+				var confirmed = user.mutate("POST", "/api/whatsapp/link/confirm", Map.of("challengeId", challenge.get("id").asText()));
+				assertThat(confirmed.statusCode()).withFailMessage(confirmed.body()).isEqualTo(200);
+			}
+			OAuth2AuthorizedClient sharedClient = authorizedClients.loadAuthorizedClient("keycloak-whatsapp", OidcTestProvider.ADMIN_SUBJECT);
+			assertThat(sharedClient).isNull();
 		}
 	}
 
