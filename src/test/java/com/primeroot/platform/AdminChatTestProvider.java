@@ -2,6 +2,10 @@ package com.primeroot.platform;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.DayOfWeek;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -41,13 +45,28 @@ final class AdminChatTestProvider implements AutoCloseable {
 				if (mode == Mode.NO_TOOLS) {
 					message = Map.of("role", "assistant", "content", "Invented balance: 999999 kg");
 				} else if (hasResult && mode != Mode.LOOP) {
-					message = Map.of("role", "assistant", "content", answerPrefix + last.get("content").asText());
+					var result = json.readTree(last.get("content").asText());
+					var prefix = result.path("data").has("ownSalesOnly") ? "sales summary: " : answerPrefix;
+					message = Map.of("role", "assistant", "content", prefix + last.get("content").asText());
 				} else {
+					String question = "";
+					for (var item : messages) if ("user".equals(item.path("role").asText())) question = item.path("content").asText().toLowerCase(java.util.Locale.ROOT);
 					var name = mode == Mode.UNKNOWN_TOOL ? "deleteAllStock" : tool != null ? tool
-						: last.toString().toLowerCase(java.util.Locale.ROOT).contains("profit") ? "getProfitSummary" : "getStockOnHand";
+						: question.contains("profit") ? "getProfitSummary"
+						: question.matches("(?s).*(sales|sold|revenue).*") ? "getSalesSummary" : "getStockOnHand";
+					var selectedArguments = arguments;
+					if (name.equals("getSalesSummary") && arguments.equals("{}")) {
+						var reference = java.util.regex.Pattern.compile("Question reference date in UTC is (\\d{4}-\\d{2}-\\d{2})")
+							.matcher(messages.get(0).path("content").asText());
+						var end = reference.find() ? LocalDate.parse(reference.group(1)) : LocalDate.now(ZoneOffset.UTC);
+						var start = end;
+						if (question.contains("yesterday")) start = end = end.minusDays(1);
+						else if (question.contains("this week")) start = end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+						selectedArguments = json.writeValueAsString(Map.of("startDate", start.toString(), "endDate", end.toString()));
+					}
 					message = Map.of("role", "assistant", "content", "", "tool_calls", List.of(Map.of(
 						"id", "call_" + requests.size(), "type", "function",
-						"function", Map.of("name", name, "arguments", arguments))));
+						"function", Map.of("name", name, "arguments", selectedArguments))));
 				}
 				byte[] body = json.writeValueAsBytes(Map.of(
 					"id", "chatcmpl-test-" + requests.size(), "object", "chat.completion", "created", 1700000000,

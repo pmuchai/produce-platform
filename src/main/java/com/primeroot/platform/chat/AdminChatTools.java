@@ -16,6 +16,7 @@ import com.primeroot.platform.finance.NetProfitReport;
 import com.primeroot.platform.finance.NetProfitService;
 import com.primeroot.platform.inventory.InventoryService;
 import com.primeroot.platform.ui.DashboardPeriod;
+import com.primeroot.platform.whatsapp.SalesSummaryTool;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Service;
@@ -30,12 +31,15 @@ public class AdminChatTools {
 	private final BranchRepository branches;
 	private final InventoryService inventory;
 	private final NetProfitService profit;
+	private final SalesSummaryTool sales;
 
-	public AdminChatTools(AdminChatAccess access, BranchRepository branches, InventoryService inventory, NetProfitService profit) {
+	public AdminChatTools(AdminChatAccess access, BranchRepository branches, InventoryService inventory, NetProfitService profit,
+			SalesSummaryTool sales) {
 		this.access = access;
 		this.branches = branches;
 		this.inventory = inventory;
 		this.profit = profit;
+		this.sales = sales;
 	}
 
 	@Tool(description = "Read current physical stock on hand, not historical stock, reserved stock, selling prices or a delivery promise. "
@@ -89,6 +93,31 @@ public class AdminChatTools {
 		return new Result("ok", report.totals().isEmpty() ? "No financial events were recorded in this period."
 			: "Currencies are separate. A null netProfit means unknown costs, not zero.",
 			new ProfitResult(period.start(), period.end(), selection.scope(), report.totals()));
+	}
+
+	@Tool(description = "Read net sales (recorded sales less refunds), sale counts and refund counts, not profit. "
+		+ "Totals cover all matching records and remain separate by currency. Defaults to today UTC. "
+		+ "Resolve relative dates explicitly: yesterday is one UTC day; this week is Monday through today. "
+		+ "Requires sales viewing or selling permission in addition to admin chat access.")
+	public Result getSalesSummary(
+			@ToolParam(required = false, description = "Inclusive start date as YYYY-MM-DD. Omit both dates for today UTC") String startDate,
+			@ToolParam(required = false, description = "Inclusive end date as YYYY-MM-DD; not in the future; maximum range 366 days") String endDate,
+			@ToolParam(required = false, description = "Exact branch code or name, or null for all permitted branches") String branchCode) {
+		access.requireAdmin();
+		var selection = branch(branchCode);
+		if (selection.error() != null) return selection.error();
+		final DashboardPeriod period;
+		try {
+			var today = LocalDate.now(ZoneOffset.UTC);
+			period = blank(startDate) && blank(endDate) ? DashboardPeriod.resolve(today, today)
+				: DashboardPeriod.resolve(blank(startDate) ? null : LocalDate.parse(startDate),
+					blank(endDate) ? null : LocalDate.parse(endDate));
+		} catch (DateTimeParseException | ResponseStatusException exception) {
+			return clarify("Supply both dates as YYYY-MM-DD, between 1970-01-01 and today UTC, start no later than end, at most 366 days.");
+		}
+		var summary = sales.query(period.start(), period.end(), selection.id());
+		return new Result("ok", summary.totals().isEmpty() ? "No sales or refunds recorded in this interval."
+			: "Net sales are recorded sales less refunds, not profit. Currencies remain separate.", summary);
 	}
 
 	private Selection branch(String value) {

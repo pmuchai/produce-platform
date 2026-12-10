@@ -33,7 +33,7 @@ public class WhatsAppTransport {
 
 	public void send(String sender, String text) {
 		if (!sender.matches("[1-9][0-9]{5,14}")) throw new IllegalArgumentException("Invalid WhatsApp recipient");
-		if (text.length() > 4096) text = "This summary is too long for WhatsApp. View the full sales report in Prime Root.";
+		if (text.length() > 4096) text = "This report is too long for WhatsApp. Narrow your question or view the full report in Prime Root.";
 		var body = json.writeValueAsString(Map.of("messaging_product", "whatsapp", "recipient_type", "individual",
 			"to", sender, "type", "text", "text", Map.of("preview_url", false, "body", text)));
 		var request = HttpRequest.newBuilder(URI.create("https://graph.facebook.com/" + properties.apiVersion()

@@ -21,7 +21,9 @@ public class WhatsAppStore {
 	}
 
 	public record Message(String id, String sender, String command, String challengeHash,
-			Instant sentAt, int attempts, UUID claimId, UUID linkId) {}
+			Instant sentAt, int attempts, UUID claimId, UUID linkId, String encryptedQuestion) {
+		@Override public String toString() { return "Message[content redacted]"; }
+	}
 	public record Link(UUID staffId, UUID id, String sender, long securityVersion, String refreshToken,
 			String nonceHash, boolean reauthenticationRequired) {}
 	public record Challenge(UUID id, UUID staffId, long securityVersion, Instant expiresAt, String verifiedSender) {}
@@ -108,11 +110,12 @@ public class WhatsAppStore {
 				SELECT COUNT(*) FROM whatsapp_messages WHERE sender = ? AND received_at > ?
 				""", Long.class, message.sender(), Timestamp.from(now.minusSeconds(60)));
 			jdbc.update("""
-				INSERT INTO whatsapp_messages (id, sender, command, challenge_hash, link_id, sent_at, received_at, status, available_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO whatsapp_messages (id, sender, command, challenge_hash, link_id, sent_at, received_at, status, available_at, encrypted_question)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""", message.id(), message.sender(), message.command(), message.challengeHash(),
 				sender(message.sender()).map(Link::id).orElse(null), Timestamp.from(message.sentAt()),
-				Timestamp.from(now), count >= 10 ? "DROPPED" : "PENDING", Timestamp.from(now));
+				Timestamp.from(now), count >= 10 ? "DROPPED" : "PENDING", Timestamp.from(now),
+				count >= 10 ? null : message.encryptedQuestion());
 		}
 	}
 
@@ -120,9 +123,9 @@ public class WhatsAppStore {
 	public Optional<Message> claim() {
 		lockQueue();
 		var now = Timestamp.from(Instant.now());
-		jdbc.update("UPDATE whatsapp_messages SET status = 'UNCERTAIN' WHERE status = 'SENDING' AND available_at <= ?", now);
+		jdbc.update("UPDATE whatsapp_messages SET status = 'UNCERTAIN', encrypted_question = NULL WHERE status = 'SENDING' AND available_at <= ?", now);
 		jdbc.update("""
-			UPDATE whatsapp_messages SET status = 'FAILED'
+			UPDATE whatsapp_messages SET status = 'FAILED', encrypted_question = NULL
 			WHERE status IN ('PENDING', 'PROCESSING') AND (sent_at <= ? OR attempts >= 3) AND available_at <= ?
 			""", Timestamp.from(Instant.now().minusSeconds(86_400)), now);
 		var rows = jdbc.query("""
@@ -130,7 +133,7 @@ public class WhatsAppStore {
 			ORDER BY received_at, id LIMIT 1
 			""", (rs, index) -> new Message(rs.getString("id"), rs.getString("sender"), rs.getString("command"),
 				rs.getString("challenge_hash"), rs.getTimestamp("sent_at").toInstant(), rs.getInt("attempts") + 1,
-				UUID.randomUUID(), rs.getObject("link_id", UUID.class)), now);
+				UUID.randomUUID(), rs.getObject("link_id", UUID.class), rs.getString("encrypted_question")), now);
 		if (rows.isEmpty()) return Optional.empty();
 		var message = rows.getFirst();
 		jdbc.update("""
@@ -151,8 +154,9 @@ public class WhatsAppStore {
 	@Transactional
 	public void finish(Message message, String status) {
 		jdbc.update("""
-			UPDATE whatsapp_messages SET status = ?, available_at = ? WHERE id = ? AND claim_id = ?
-			""", status, Timestamp.from(Instant.now().plusSeconds(30L * message.attempts())), message.id(), message.claimId());
+			UPDATE whatsapp_messages SET status = ?, available_at = ?,
+				encrypted_question = CASE WHEN ? = 'PENDING' THEN encrypted_question ELSE NULL END WHERE id = ? AND claim_id = ?
+			""", status, Timestamp.from(Instant.now().plusSeconds(30L * message.attempts())), status, message.id(), message.claimId());
 	}
 
 	@Transactional

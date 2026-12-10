@@ -54,11 +54,19 @@ public class WhatsAppCrypto {
 	}
 
 	public String encrypt(UUID staffId, String token) {
+		return encrypt(staffId.toString(), token);
+	}
+
+	public String encryptQuestion(String id, String sender, String question) {
+		return encrypt("whatsapp-question:" + id + ":" + sender, question);
+	}
+
+	private String encrypt(String associatedData, String text) {
 		try {
 			var iv = new byte[12];
 			random.nextBytes(iv);
-			var cipher = cipher(Cipher.ENCRYPT_MODE, staffId, iv);
-			var encrypted = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+			var cipher = cipher(Cipher.ENCRYPT_MODE, associatedData, iv);
+			var encrypted = cipher.doFinal(text.getBytes(StandardCharsets.UTF_8));
 			var result = new byte[iv.length + encrypted.length];
 			System.arraycopy(iv, 0, result, 0, iv.length);
 			System.arraycopy(encrypted, 0, result, iv.length, encrypted.length);
@@ -70,11 +78,19 @@ public class WhatsAppCrypto {
 	}
 
 	public String decrypt(UUID staffId, String encrypted) {
+		return decrypt(staffId.toString(), encrypted);
+	}
+
+	public String decryptQuestion(String id, String sender, String encrypted) {
+		return decrypt("whatsapp-question:" + id + ":" + sender, encrypted);
+	}
+
+	private String decrypt(String associatedData, String encrypted) {
 		try {
 			var bytes = Base64.getDecoder().decode(encrypted);
 			if (bytes.length < 28) throw new IllegalArgumentException();
 			var iv = java.util.Arrays.copyOf(bytes, 12);
-			return new String(cipher(Cipher.DECRYPT_MODE, staffId, iv)
+			return new String(cipher(Cipher.DECRYPT_MODE, associatedData, iv)
 				.doFinal(bytes, 12, bytes.length - 12), StandardCharsets.UTF_8);
 		}
 		catch (java.security.GeneralSecurityException | IllegalArgumentException exception) {
@@ -82,11 +98,11 @@ public class WhatsAppCrypto {
 		}
 	}
 
-	private Cipher cipher(int mode, UUID staffId, byte[] iv) throws java.security.GeneralSecurityException {
+	private Cipher cipher(int mode, String associatedData, byte[] iv) throws java.security.GeneralSecurityException {
 		var cipher = Cipher.getInstance("AES/GCM/NoPadding");
 		cipher.init(mode, new SecretKeySpec(Base64.getDecoder().decode(properties.encryptionKey()), "AES"),
 			new GCMParameterSpec(128, iv));
-		cipher.updateAAD(staffId.toString().getBytes(StandardCharsets.US_ASCII));
+		cipher.updateAAD(associatedData.getBytes(StandardCharsets.UTF_8));
 		return cipher;
 	}
 }

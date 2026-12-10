@@ -382,6 +382,10 @@ class CatalogueBrowserTests extends OidcTestSupport {
 
 	private void verifyWhatsAppWorkspace(Chrome chrome) throws Exception {
 		navigateSidebar(chrome, "whatsapp", "/ui/whatsapp");
+		assertThat(chrome.evaluate("document.getElementById('whatsapp-create') === null").asBoolean()).isTrue();
+		chrome.evaluate("document.querySelector('form[action=\"/api/whatsapp/link/offline-access\"]').requestSubmit(); true");
+		chrome.await("location.pathname === '/ui/whatsapp' && document.getElementById('whatsapp-create') !== null && document.readyState === 'complete'");
+		assertThat(chrome.evaluate("document.body.innerText").asText()).contains("Offline access authorized for this linking session");
 		chrome.evaluate("document.getElementById('whatsapp-create').click(); true");
 		chrome.await("!document.getElementById('whatsapp-code').hidden");
 		var command = chrome.evaluate("document.getElementById('whatsapp-command').textContent").asText();
@@ -489,7 +493,7 @@ class CatalogueBrowserTests extends OidcTestSupport {
 		navigateSidebar(chrome, "sales", "/ui/sales");
 		assertThat(chrome.evaluate("""
 			[...document.querySelectorAll('.sidebar .nav-group')].map(group => group.id).join(',')
-			""").asText()).isEqualTo("nav-whatsapp,nav-sales,nav-reports");
+			""").asText()).isEqualTo("nav-sales,nav-reports");
 		assertThat(chrome.evaluate("document.querySelector('#sale-customer').value").asText()).isEqualTo("Walk-ins");
 		assertThat(chrome.evaluate("document.querySelector('#sale-form').elements.saleDate.value").asText())
 			.isEqualTo(java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString());

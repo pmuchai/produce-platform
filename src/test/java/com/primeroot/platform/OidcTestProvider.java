@@ -32,7 +32,7 @@ final class OidcTestProvider implements AutoCloseable {
 	static final String CLIENT_SECRET = "test-only-client-secret";
 	static final String ADMIN_SUBJECT = "approved-admin-subject";
 
-	enum Fault { NONE, ISSUER, AUDIENCE, SIGNATURE, NONCE, EXPIRED, SHORT_LIVED, SUBJECT, REVOKED }
+	enum Fault { NONE, ISSUER, AUDIENCE, SIGNATURE, NONCE, EXPIRED, SHORT_LIVED, SUBJECT, REVOKED, NO_OFFLINE_SCOPE }
 
 	record Identity(String subject, Object roles, Fault fault) {
 	}
@@ -76,6 +76,10 @@ final class OidcTestProvider implements AutoCloseable {
 		currentIdentities.put(subject, identity);
 	}
 
+	void selectIdentity(String subject) {
+		identity = currentIdentities.get(subject);
+	}
+
 	private void discovery(HttpExchange exchange) throws IOException {
 		reply(exchange, 200, Map.of(
 			"issuer", issuer(), "authorization_endpoint", issuer() + "/auth",
@@ -97,7 +101,7 @@ final class OidcTestProvider implements AutoCloseable {
 				|| parameters.getOrDefault("state", "").isBlank()
 				|| parameters.getOrDefault("nonce", "").isBlank()
 				|| !"localhost".equals(redirect.getHost())
-				|| !"/login/oauth2/code/keycloak".equals(redirect.getPath())) {
+				|| !List.of("/login/oauth2/code/keycloak", "/login/oauth2/code/keycloak-whatsapp").contains(redirect.getPath())) {
 			reply(exchange, 400, Map.of("error", "invalid_authorization_request"));
 			return;
 		}
@@ -141,8 +145,10 @@ final class OidcTestProvider implements AutoCloseable {
 	private void issue(HttpExchange exchange, Grant grant) throws IOException {
 		var refresh = UUID.randomUUID().toString();
 		refreshTokens.put(refresh, grant);
+		var scope = grant.parameters().getOrDefault("scope", "openid profile");
+		if (grant.identity().fault() == Fault.NO_OFFLINE_SCOPE) scope = scope.replace("offline_access", "").trim();
 		reply(exchange, 200, Map.of("access_token", "test-only-opaque-access-token", "token_type", "Bearer",
-			"expires_in", 300, "id_token", signedToken(grant), "refresh_token", refresh));
+			"expires_in", 300, "id_token", signedToken(grant), "refresh_token", refresh, "scope", scope));
 	}
 
 	private String signedToken(Grant grant) throws IOException {
@@ -179,7 +185,8 @@ final class OidcTestProvider implements AutoCloseable {
 				return;
 			}
 			var subject = token.getJWTClaimsSet().getSubject();
-			refreshTokens.entrySet().removeIf(entry -> entry.getValue().identity().subject().equals(subject));
+			refreshTokens.entrySet().removeIf(entry -> entry.getValue().identity().subject().equals(subject)
+				&& !List.of(entry.getValue().parameters().getOrDefault("scope", "").split(" ")).contains("offline_access"));
 		}
 		catch (java.text.ParseException exception) {
 			throw new IOException("Invalid logout ID-token hint", exception);
